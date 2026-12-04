@@ -46,12 +46,7 @@ fn gruvbox_theme() -> &'static syntect::highlighting::Theme {
     GRUVBOX_THEME.get_or_init(|| {
         use std::io::Cursor;
         syntect::highlighting::ThemeSet::load_from_reader(&mut Cursor::new(GRUVBOX_THEME_BYTES))
-            .unwrap_or_else(|_| {
-                syntect::highlighting::ThemeSet::load_defaults()
-                    .themes
-                    .remove("base16-eighties.dark")
-                    .expect("fallback theme")
-            })
+            .unwrap_or_default()
     })
 }
 
