@@ -20,8 +20,7 @@ fn set_tcp_keepalive(tcp: &TcpStream) {
     let sock = SockRef::from(tcp);
     let ka = TcpKeepalive::new()
         .with_time(Duration::from_secs(30))     // idle before first probe
-        .with_interval(Duration::from_secs(10)) // interval between probes
-        .with_retries(6);                        // fail after 6 missed probes
+        .with_interval(Duration::from_secs(10)); // interval between probes
     let _ = sock.set_tcp_keepalive(&ka);
 }
 
@@ -225,19 +224,8 @@ impl SshClient {
                     if !buf.is_empty() || e.kind() != std::io::ErrorKind::Other {
                         use std::io::Write;
                         use std::os::unix::fs::OpenOptionsExt;
-                        let log_path = {
-                            let base = std::env::var("XDG_DATA_HOME")
-                                .map(std::path::PathBuf::from)
-                                .unwrap_or_else(|_| {
-                                    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-                                    std::path::PathBuf::from(home).join(".local/share")
-                                });
-                            let dir = base.join("rummage");
-                            let _ = std::fs::create_dir_all(&dir);
-                            dir.join("ssh-exec.log")
-                        };
                         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
-                            .mode(0o600).open(log_path) {
+                            .mode(0o600).open("/tmp/rum-ssh-exec.log") {
                             let _ = writeln!(f, "exec_streamed '{}': read error after {} bytes buffered: {:?} ({})",
                                 command, buf.len(), e.kind(), e);
                         }
