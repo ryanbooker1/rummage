@@ -5,6 +5,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph},
     Frame,
 };
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, MatchType, SearchMode, SearchTarget};
@@ -652,14 +653,13 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let loc_col_w = app.config.locations.iter()
-        .filter(|l| l.enabled)
-        .map(|l| l.name.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("Location".len());
-    let match_col_w = 16usize; // badge(11) + space + [I/S](3) + space
-    let scrollbar_w = 1usize;
+    const PREFIX_WIDTH: usize = 2;
+    const GAP_WIDTH: usize = 2;
+    const MATCH_WIDTH: usize = 16;
+    const MAX_LOCATION_WIDTH: usize = 24;
+    const MIN_PATH_WIDTH: usize = 12;
+    const LOCATION_HEADING: &str = "Location";
+    let scrollbar_w = u16::from(inner.width > 2);
     // When controls bar is hidden: Row 0: column labels; Rows 1+: results
     // When controls bar is shown:  Row 0: settings header; Row 1: divider; Row 2: column labels; Rows 3+: results
     let controls = app.controls_bar_visible;
@@ -668,26 +668,43 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
     let results_shrink: u16 = if controls { 3 } else { 1 };
     let settings_header_area = Rect::new(inner.x, inner.y,                        inner.width, 1);
     let divider_area          = Rect::new(inner.x, inner.y + 1,                   inner.width, 1);
-    let header_area           = Rect::new(inner.x, inner.y + col_row_offset,       inner.width, 1);
+    let header_area           = Rect::new(inner.x, inner.y + col_row_offset,       inner.width - scrollbar_w, 1);
     let results_area          = Rect::new(inner.x, inner.y + results_offset,       inner.width, inner.height.saturating_sub(results_shrink));
 
     // Scrollbar area (rightmost column of results_area)
-    let list_area = if inner.width > scrollbar_w as u16 + 1 {
-        Rect::new(
-            results_area.x,
-            results_area.y,
-            results_area.width.saturating_sub(scrollbar_w as u16),
-            results_area.height,
-        )
-    } else {
-        results_area
-    };
-    let scrollbar_area = Rect::new(
-        results_area.x + list_area.width,
+    let list_area = Rect::new(
+        results_area.x,
         results_area.y,
-        scrollbar_w as u16,
+        results_area.width - scrollbar_w,
         results_area.height,
     );
+    let scrollbar_area = Rect::new(
+        results_area.right() - scrollbar_w,
+        results_area.y,
+        scrollbar_w,
+        results_area.height,
+    );
+
+    let available_width = usize::from(list_area.width);
+    let fixed_width = PREFIX_WIDTH + 2 * GAP_WIDTH + MATCH_WIDTH;
+    let location_budget = available_width.saturating_sub(fixed_width + MIN_PATH_WIDTH);
+    let show_details = location_budget >= LOCATION_HEADING.len();
+    let loc_col_w = if show_details {
+        app.config.locations.iter()
+            .filter(|l| l.enabled)
+            .map(|l| l.name.width())
+            .max()
+            .unwrap_or(0)
+            .clamp(LOCATION_HEADING.len(), location_budget.min(MAX_LOCATION_WIDTH))
+    } else {
+        0
+    };
+    let path_offset = if show_details {
+        fixed_width + loc_col_w
+    } else {
+        PREFIX_WIDTH.min(available_width.saturating_sub(1))
+    };
+    let max_path_width = available_width - path_offset;
 
     let visible = app.visible_results();
 
@@ -716,18 +733,17 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
         (String::new(), Theme::dim())
     };
 
-    let col_header = Line::from(vec![
-        Span::styled(
-            format!("  {:<width$}", "Location", width = loc_col_w),
-            Theme::header(),
-        ),
-        Span::styled(
-            format!("  {:<width$}", "Match", width = match_col_w),
-            Theme::header(),
-        ),
-        Span::styled("  Path", Theme::header()),
-        Span::styled(state_label, state_style),
-    ]);
+    let mut headings = vec![Span::raw(" ".repeat(if show_details { PREFIX_WIDTH } else { path_offset }))];
+    if show_details {
+        headings.extend([
+            Span::styled(format!("{LOCATION_HEADING:<loc_col_w$}"), Theme::header()),
+            Span::raw("  "),
+            Span::styled(format!("{:<MATCH_WIDTH$}", "Match"), Theme::header()),
+            Span::raw("  "),
+        ]);
+    }
+    headings.extend([Span::styled("Path", Theme::header()), Span::styled(state_label, state_style)]);
+    let col_header = Line::from(headings);
     if controls {
         render_results_settings_header(f, settings_header_area, app);
         f.render_widget(
@@ -845,12 +861,6 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
     };
     let list_area = results_area;
 
-    let available_width = list_area.width as usize;
-    let prefix_width = 2usize;
-    // prefix(2) + loc(12) + gap(2) + match_col(14) + gap(2) = 32
-    let max_path_width = available_width
-        .saturating_sub(prefix_width + loc_col_w + 2 + match_col_w + 2);
-
     let pixel_h = list_area.height as usize;
     let total = visible.len();
     let scroll = app.result_scroll.min(total.saturating_sub(1));
@@ -866,9 +876,7 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
     }
     let _visible_height = end - scroll; // item count currently visible (used by caller via visible_height())
 
-    // Indent for line 2 aligns it under the path column.
-    let content_indent = prefix_width + loc_col_w + 2 + match_col_w + 2; // = 34
-    let preview_width = available_width.saturating_sub(content_indent + 2); // 2 for "│ "
+    let preview_width = max_path_width.saturating_sub(2); // "│ "
 
     let items: Vec<ListItem> = visible
         .get(scroll..end)
@@ -878,61 +886,62 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
         .map(|(i, result)| {
             let abs_i = i + scroll;
             let is_selected = abs_i == app.selected;
-            let prefix = if is_selected { "▶ " } else { "  " };
-
-            // Location column
-            let loc_name = app
-                .config
-                .locations
-                .iter()
-                .find(|l| l.id == result.file.location_id)
-                .map(|l| l.name.as_str())
-                .unwrap_or("");
-            let loc_display = format!("{:<width$}", loc_name, width = loc_col_w);
+            let prefix = if is_selected && path_offset > 0 {
+                if path_offset == 1 { "▶" } else { "▶ " }
+            } else {
+                &"  "[..path_offset.min(PREFIX_WIDTH)]
+            };
 
             let path = &result.file.display_path;
-            let path_display = truncate_path(path, max_path_width);
-
-            let dir_mark = if result.file.is_dir {
-                Span::styled("/", Theme::dim())
-            } else {
-                Span::raw("")
-            };
-
-            let result_key = format!("{}:{}", result.file.location_id, result.file.path);
-            let is_live = !result.is_indexed || app.live_confirmed_keys.contains(&result_key);
-            let src_label = if is_live { "[S]" } else { "[I]" };
-            let (badge_text, badge_style) = match result.match_type {
-                MatchType::Name if result.file.is_dir => (
-                    format!("[directory] {}", src_label),
-                    Theme::dir_badge(),
-                ),
-                MatchType::Name => (
-                    format!("[filename]  {}", src_label),
-                    Theme::name_badge(),
-                ),
-                MatchType::Content => (
-                    format!("[content]   {}", src_label),
-                    Theme::content_badge(),
-                ),
-            };
-            let badge_col = format!("{:<width$}", badge_text, width = match_col_w);
+            let show_dir_mark = result.file.is_dir && max_path_width > 1;
+            let (path_display, skipped_chars) =
+                truncate_path(path, max_path_width - usize::from(show_dir_mark));
 
             let base_style = if is_selected { Theme::selected() } else { Theme::normal() };
-            let loc_style = if is_selected { Theme::selected() } else { Theme::loc_col() };
             let highlight_style = if is_selected { Theme::highlight_selected() } else { Theme::highlight() };
+            let mut spans = vec![Span::styled(prefix, base_style)];
 
-            // Line 1: location | badge | path
-            let mut spans = vec![
-                Span::styled(prefix, base_style),
-                Span::styled(loc_display, loc_style),
-                Span::raw("  "),
-                Span::styled(badge_col, badge_style),
-                Span::raw("  "),
-            ];
-            let remapped = remap_path_indices(path, &path_display, &result.match_indices);
+            if show_details {
+                let loc_name = app.config.locations.iter()
+                    .find(|l| l.id == result.file.location_id)
+                    .map(|l| l.name.as_str())
+                    .unwrap_or("");
+                let loc_display = fit_location_label(loc_name, loc_col_w);
+                let loc_style = if is_selected { Theme::selected() } else { Theme::loc_col() };
+                let result_key = format!("{}:{}", result.file.location_id, result.file.path);
+                let is_live = !result.is_indexed || app.live_confirmed_keys.contains(&result_key);
+                let src_label = if is_live { "[S]" } else { "[I]" };
+                let (badge_text, badge_style) = match result.match_type {
+                    MatchType::Name if result.file.is_dir => (
+                        format!("[directory] {}", src_label),
+                        Theme::dir_badge(),
+                    ),
+                    MatchType::Name => (
+                        format!("[filename]  {}", src_label),
+                        Theme::name_badge(),
+                    ),
+                    MatchType::Content => (
+                        format!("[content]   {}", src_label),
+                        Theme::content_badge(),
+                    ),
+                };
+                spans.extend([
+                    Span::styled(loc_display, loc_style),
+                    Span::raw("  "),
+                    Span::styled(format!("{badge_text:<MATCH_WIDTH$}"), badge_style),
+                    Span::raw("  "),
+                ]);
+            }
+            let remapped: Vec<_> = result.match_indices.iter()
+                .filter_map(|&index| {
+                    index.checked_sub(skipped_chars)
+                        .map(|index| index + usize::from(skipped_chars > 0))
+                })
+                .collect();
             spans.extend(render_path_highlighted(&path_display, &remapped, base_style, highlight_style));
-            spans.push(dir_mark);
+            if show_dir_mark {
+                spans.push(Span::styled("/", Theme::dim()));
+            }
             let line1 = Line::from(spans);
 
             // Line 2: content preview (only for content matches)
@@ -944,7 +953,7 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
                 let linenum_w = linenum_str.len();
                 let preview_w = preview_width.saturating_sub(linenum_w);
                 let mut l2 = vec![
-                    Span::raw(" ".repeat(content_indent)),
+                    Span::raw(" ".repeat(path_offset)),
                     Span::styled("│ ", Theme::dim()),
                     Span::styled(linenum_str, Theme::primary()),
                 ];
@@ -1091,42 +1100,6 @@ fn render_location_errors(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-/// Remap match_indices from full display_path positions to truncated path_display positions.
-/// Truncation only removes a prefix, so the common suffix (filename + tail) stays intact.
-fn remap_path_indices(display_path: &str, path_display: &str, indices: &[usize]) -> Vec<usize> {
-    if indices.is_empty() {
-        return Vec::new();
-    }
-    if display_path == path_display {
-        return indices.to_vec();
-    }
-    let dp_chars: Vec<char> = display_path.chars().collect();
-    let pd_chars: Vec<char> = path_display.chars().collect();
-    let dp_len = dp_chars.len();
-    let pd_len = pd_chars.len();
-
-    // Count how many chars match from the end (the preserved suffix)
-    let common = dp_chars.iter().rev()
-        .zip(pd_chars.iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-
-    if common == 0 {
-        return Vec::new();
-    }
-
-    let dp_suffix_start = dp_len.saturating_sub(common);
-    let pd_suffix_start = pd_len.saturating_sub(common);
-
-    indices.iter().filter_map(|&idx| {
-        if idx >= dp_suffix_start {
-            Some(pd_suffix_start + (idx - dp_suffix_start))
-        } else {
-            None // index falls in the truncated prefix — skip
-        }
-    }).collect()
-}
-
 fn render_path_highlighted(
     path: &str,
     match_indices: &[usize],
@@ -1175,20 +1148,72 @@ fn truncate_from_start(path: &str, max_width: usize) -> String {
     format!("…{}", chars[start..].iter().collect::<String>())
 }
 
-fn truncate_path(path: &str, max_width: usize) -> String {
-    if path.width() <= max_width {
-        return path.to_string();
-    }
-    if let Some(pos) = path.rfind('/') {
-        let filename = &path[pos + 1..];
-        if filename.width() + 4 <= max_width {
-            let prefix_width = max_width - filename.width() - 4;
-            let path_start: String = path.chars().take(prefix_width).collect();
-            return format!("{}…/{}", path_start, filename);
+fn fit_location_label(label: &str, width: usize) -> String {
+    let mut display = String::new();
+    let mut used = 0;
+    if label.width() <= width {
+        display.push_str(label);
+        used = label.width();
+    } else if width > 0 {
+        for grapheme in label.graphemes(true) {
+            let cells = grapheme.width();
+            if used + cells >= width {
+                break;
+            }
+            display.push_str(grapheme);
+            used += cells;
         }
+        display.push('…');
+        used += 1;
     }
-    let truncated: String = path.chars().take(max_width.saturating_sub(1)).collect();
-    format!("{}…", truncated)
+    display.push_str(&" ".repeat(width - used));
+    display
+}
+
+/// Keep the rightmost path components and report how many characters were replaced.
+fn truncate_path(path: &str, width: usize) -> (String, usize) {
+    if width == 0 {
+        return (String::new(), path.chars().count());
+    }
+    if path.width() <= width {
+        return (path.to_owned(), 0);
+    }
+
+    let mut start = path.len();
+    let mut used = 1; // ellipsis
+    for (index, grapheme) in path.grapheme_indices(true).rev() {
+        let cells = grapheme.width();
+        if used + cells > width {
+            break;
+        }
+        start = index;
+        used += cells;
+    }
+    (format!("…{}", &path[start..]), path[..start].chars().count())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fit_location_label, truncate_path};
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn location_labels_fit_their_terminal_column() {
+        let label = "a".repeat(576);
+        let clipped = fit_location_label(&label, 24);
+        assert_eq!(clipped.width(), 24);
+        assert!(clipped.ends_with('…'));
+        assert_eq!(fit_location_label("東京", 8), "東京    ");
+        assert_eq!(fit_location_label("e\u{301}東京", 3), "e\u{301}… ");
+    }
+
+    #[test]
+    fn truncated_paths_keep_the_suffix_and_respect_the_cell_budget() {
+        assert_eq!(truncate_path("東京/example.txt", 12), ("…example.txt".into(), 3));
+        assert_eq!(truncate_path("東京", 2), ("…".into(), 2));
+        assert_eq!(truncate_path("e\u{301}", 1), ("e\u{301}".into(), 0));
+        assert_eq!(truncate_path("東京", 0), (String::new(), 2));
+    }
 }
 
 fn render_progress(f: &mut Frame, area: Rect, app: &App) {
