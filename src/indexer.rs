@@ -188,16 +188,15 @@ fn rebuild_index_blocking(
                 path: location.path.clone(),
             });
 
-            let walker = ignore::WalkBuilder::new(root)
-                .hidden(true)
-                .git_ignore(true)
+            let walker = walkdir::WalkDir::new(root)
+                .follow_links(false)
+                .into_iter()
                 .filter_entry(|e| {
                     let name = e.file_name().to_string_lossy();
-                    !matches!(name.as_ref(),
-                        ".cache" | "node_modules" | ".git" | "Trash" | "__pycache__"
+                    !name.starts_with('.') && !matches!(name.as_ref(),
+                        "node_modules" | "Trash" | "__pycache__"
                     )
-                })
-                .build();
+                });
 
             const BATCH: usize = 5_000;
             let mut file_buf: Vec<(String, i64, bool)> = Vec::with_capacity(BATCH);

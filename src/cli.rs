@@ -1,53 +1,91 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
-use clap::Parser;
 use tokio::sync::mpsc;
 
 use crate::app::{IndexedFile, NameSearchMsg, SearchTarget};
 use crate::config::Config;
 use crate::search;
 
-#[derive(Parser, Debug)]
-#[command(name = "rum")]
-#[command(about = "Fuzzy file finder with SSH support")]
-#[command(long_about = "rum — fuzzy file finder with SSH support.\n\nRun without arguments to open the interactive TUI.\nProvide a QUERY to search non-interactively and print matching paths to stdout.")]
-#[command(version)]
 pub struct Cli {
-    /// Search query (omit to open the interactive TUI)
     pub query: Option<String>,
-
-    /// What to search: files, dirs, all, content (default: from saved settings)
-    #[arg(short = 't', long = "search-target", value_name = "TARGET")]
     pub target: Option<String>,
-
-    /// Search mode: index, live, both (default: from saved settings)
-    #[arg(short = 's', long = "search-mode", value_name = "MODE")]
     pub mode: Option<String>,
-
-    /// Search inside file contents (default: from saved settings)
-    #[arg(short = 'f', long = "search-file-content")]
     pub content_search: bool,
-
-    /// Case-sensitive matching (default: from saved settings)
-    #[arg(short = 'a', long = "case-sensitive")]
     pub case_sensitive: bool,
-
-    /// Enable fuzzy matching: letters can be non-adjacent (e.g. 'ac' matches 'abc') (default: from saved settings)
-    #[arg(short = 'z', long)]
     pub fuzzy: bool,
-
-    /// Restrict to a location by name or ID
-    #[arg(short, long, value_name = "LOCATION")]
     pub location: Option<String>,
-
-    /// Maximum number of results to output (0 = unlimited)
-    #[arg(short = 'n', long, default_value = "0", value_name = "N")]
     pub limit: usize,
-
-    /// Separate output paths with NUL bytes instead of newlines (for xargs -0)
-    #[arg(short = '0', long)]
     pub null: bool,
+}
+
+impl Cli {
+    pub fn parse() -> Self {
+        use lexopt::prelude::*;
+        let mut cli = Cli {
+            query: None, target: None, mode: None,
+            content_search: false, case_sensitive: false,
+            fuzzy: false, location: None, limit: 0, null: false,
+        };
+        let mut parser = lexopt::Parser::from_env();
+        loop {
+            match parser.next() {
+                Err(e) => { eprintln!("rum: {e}"); std::process::exit(1); }
+                Ok(None) => break,
+                Ok(Some(arg)) => match arg {
+                    Short('t') | Long("search-target") => {
+                        cli.target = parser.value().ok().and_then(|v| v.string().ok());
+                    }
+                    Short('s') | Long("search-mode") => {
+                        cli.mode = parser.value().ok().and_then(|v| v.string().ok());
+                    }
+                    Short('f') | Long("search-file-content") => cli.content_search = true,
+                    Short('a') | Long("case-sensitive")       => cli.case_sensitive = true,
+                    Short('z') | Long("fuzzy")                => cli.fuzzy = true,
+                    Short('0') | Long("null")                 => cli.null = true,
+                    Short('l') | Long("location") => {
+                        cli.location = parser.value().ok().and_then(|v| v.string().ok());
+                    }
+                    Short('n') | Long("limit") => {
+                        cli.limit = parser.value().ok()
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0);
+                    }
+                    Short('h') | Long("help") => { print_help(); std::process::exit(0); }
+                    Short('V') | Long("version") => {
+                        println!("rum {}", env!("CARGO_PKG_VERSION"));
+                        std::process::exit(0);
+                    }
+                    Value(val) if cli.query.is_none() => {
+                        cli.query = val.string().ok();
+                    }
+                    arg => { eprintln!("rum: unexpected argument: {arg:?}"); std::process::exit(1); }
+                }
+            }
+        }
+        cli
+    }
+}
+
+fn print_help() {
+    println!("rum {} — fuzzy file finder with SSH support", env!("CARGO_PKG_VERSION"));
+    println!();
+    println!("USAGE: rum [OPTIONS] [QUERY]");
+    println!();
+    println!("Run without arguments to open the interactive TUI.");
+    println!("Provide QUERY to search non-interactively and print matching paths to stdout.");
+    println!();
+    println!("OPTIONS:");
+    println!("  -t, --search-target <TARGET>  What to search: files, dirs, all, content");
+    println!("  -s, --search-mode <MODE>       Search mode: index, live, both");
+    println!("  -f, --search-file-content      Search inside file contents");
+    println!("  -a, --case-sensitive           Case-sensitive matching");
+    println!("  -z, --fuzzy                    Fuzzy matching (non-adjacent letters)");
+    println!("  -l, --location <LOCATION>      Restrict to a location by name or ID");
+    println!("  -n, --limit <N>                Max results (0 = unlimited)");
+    println!("  -0, --null                     Separate output with NUL bytes (for xargs -0)");
+    println!("  -h, --help                     Print help");
+    println!("  -V, --version                  Print version");
 }
 
 pub async fn run_cli(
@@ -283,10 +321,10 @@ async fn run_content_search(
             use std::io::{IsTerminal, Write};
             let stderr_tty = std::io::stderr().is_terminal();
             let query_lower = query.to_lowercase();
-            let walker = ignore::WalkBuilder::new(&loc.path)
-                .hidden(true)
-                .git_ignore(true)
-                .build();
+            let walker = walkdir::WalkDir::new(&loc.path)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'));
             for entry in walker.flatten() {
                 if printed >= limit { break; }
                 let path = entry.path();
