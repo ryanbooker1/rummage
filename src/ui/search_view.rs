@@ -7,7 +7,7 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{App, MatchType, SearchMode, SearchTarget, StatusLevel};
+use crate::app::{App, MatchType, SearchMode, SearchTarget};
 use crate::ui::theme::{Theme, BG, BG1, BG4, FG, FG4, YELLOW, PURPLE, AQUA, ORANGE};
 use crate::ui::config_view;
 
@@ -91,6 +91,9 @@ pub fn render(f: &mut Frame, app: &App) {
     if let crate::app::Screen::AddLocation { .. } = &app.screen {
         if app.return_to_popup {
             config_view::render_location_form(f, area, app);
+            if app.ssh_plain_warn {
+                config_view::render_ssh_plain_warn(f, area);
+            }
         }
     }
 
@@ -107,16 +110,19 @@ fn render_logo(f: &mut Frame, area: Rect, app: &App) {
     }
 
     let w = area.width as usize;
-    let searching = app.name_search_active || app.content_search_active || app.search_pending;
+    let no_active_locs = app.config.locations.is_empty()
+        || app.config.locations.iter().all(|l| !l.enabled);
+    let searching = !no_active_locs && (app.name_search_active || app.content_search_active || app.search_pending);
     let vis_count = app.visible_count;
     let total = app.results.len();
 
-    // ── Row 0: ╭─ booker-search ─...─╮ ──────────────────────────────────
-    let title_prefix_w = 17usize; // "╭─ booker-search " = 17 chars (3 + 13 + 1)
+    // ── Row 0: ╭─ rummage ─...─╮ ──────────────────────────────────
+    // span1("╭─ "=3) + span2("rummage"=7) + span3(" " + dashes + "╮") = w
+    // → dashes = w - 3 - 7 - 2 = w - 12
     let top_line = Line::from(vec![
         Span::styled("╭─ ",          Theme::primary()),
-        Span::styled("booker-search", Style::default().fg(AQUA).add_modifier(Modifier::BOLD)),
-        Span::styled(format!(" {}╮", "─".repeat(w.saturating_sub(title_prefix_w + 1))),
+        Span::styled("rummage", Style::default().fg(AQUA).add_modifier(Modifier::BOLD)),
+        Span::styled(format!(" {}╮", "─".repeat(w.saturating_sub(12))),
                      Theme::primary()),
     ]);
     f.render_widget(
@@ -156,8 +162,8 @@ fn render_logo(f: &mut Frame, area: Rect, app: &App) {
         Span::styled("→",              Theme::primary()),
         Span::styled(" file browser",  Style::default().fg(FG4).bg(BG)),
     ];
-    let count_w: usize = count_str.chars().count();
-    let hint_w:  usize = hint_spans.iter().map(|s| s.content.chars().count()).sum();
+    let count_w: usize = count_str.width();
+    let hint_w:  usize = hint_spans.iter().map(|s| s.content.width()).sum();
     let inner_w  = w.saturating_sub(2);
     let pad = inner_w.saturating_sub(count_w + hint_w);
 
@@ -189,7 +195,10 @@ fn render_status_bar(f: &mut Frame, area: Rect, app: &App) {
     if !app.status_bar_visible { return; }
 
     // Include search_pending so the status stays orange during debounce (prevents flash to green).
-    let searching = app.name_search_active || app.content_search_active || app.search_pending;
+    // Skip when no locations are configured — nothing will search, so never show "Searching" state.
+    let no_active_locs = app.config.locations.is_empty()
+        || app.config.locations.iter().all(|l| !l.enabled);
+    let searching = !no_active_locs && (app.name_search_active || app.content_search_active || app.search_pending);
     let total_results = app.results.len();
 
     let state_str = if searching {
@@ -357,7 +366,7 @@ fn render_status_bar(f: &mut Frame, area: Rect, app: &App) {
                 format!("  {}  {} found", name_padded, found)
             };
 
-            let left_w = left.chars().count() as u16;
+            let left_w = left.width() as u16;
             let path_avail = inner.width.saturating_sub(left_w + 1);
             let row_area = Rect::new(inner.x, inner.y + row, inner.width, 1);
 
@@ -397,15 +406,7 @@ fn render_status_bar(f: &mut Frame, area: Rect, app: &App) {
         if next_row >= inner.height { return; }
         let line_area = Rect::new(inner.x, inner.y + next_row, inner.width, 1);
 
-        if let Some((msg, level)) = &app.status_msg {
-            let style = match level {
-                StatusLevel::Info    => Theme::primary(),
-                StatusLevel::Success => Theme::success(),
-                StatusLevel::Warning => Theme::warning(),
-                StatusLevel::Error   => Theme::error(),
-            };
-            f.render_widget(Paragraph::new(Span::styled(format!(" {}", msg), style)), line_area);
-        } else {
+        {
             let mut results_per_loc: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
             for r in &app.results {
                 *results_per_loc.entry(r.file.location_id.clone()).or_insert(0) += 1;
@@ -558,7 +559,7 @@ fn render_index_progress_row(f: &mut Frame, area: Rect, app: &App, max_name_w: u
 
     // Reserve space: label | space + [bar] pct%
     // "[" + bar_chars + "]" + " " + "100%" = bar_chars + 7 overhead chars minimum
-    let label_w = label.chars().count().min(area.width as usize / 2) as u16;
+    let label_w = label.width().min(area.width as usize / 2) as u16;
     let bar_area_w = area.width.saturating_sub(label_w);
 
     if label_w > 0 {
@@ -743,11 +744,21 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
         let row0 = Rect::new(list_area.x, list_area.y,     list_area.width, 1);
         let row1 = Rect::new(list_area.x, list_area.y + 1, list_area.width, list_area.height.saturating_sub(1));
 
-        if no_locations {
+        if mode_is_index && index_empty && app.query.len() >= 2 && !app.name_search_active {
+            // Index mode + empty index + active query: always show the actionable index error,
+            // even when no locations are configured — the root fix is the same either way.
             f.render_widget(
                 Paragraph::new(Span::styled(
-                    "✗ No locations configured — open settings to add one (Tab)",
+                    "✗ No indexed files — press ^R to build the index, or switch to Live or Both mode (^S)",
                     Theme::error(),
+                )),
+                row0,
+            );
+        } else if no_locations {
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    "⚠ No locations configured — Tab to add one",
+                    Theme::warning(),
                 )),
                 row0,
             );
@@ -792,11 +803,6 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
                     "Type at least 2 characters to search...".to_string()
                 };
                 (text, Theme::dim())
-            } else if mode_is_index && index_empty && !app.name_search_active {
-                (
-                    "✗ No indexed files — press ^R to build the index, or switch to Live or Both mode (^S)".to_string(),
-                    Theme::error(),
-                )
             } else if app.name_search_active || app.content_search_active {
                 ("Searching…".to_string(), Theme::status_searching())
             } else if !app.results.is_empty() {
@@ -1435,7 +1441,10 @@ fn render_popup_settings(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(Span::styled(index_header, Theme::header())), chunks[17]);
 
     // Setting rows — pill_row(label, shortcut, &[(val, is_active)], selected)
-    f.render_widget(Paragraph::new(pill_row("Require unlock", "", &[
+    let has_ssh_plain = !app.config.settings.require_unlock_on_startup
+        && app.config.locations.iter().any(|l| l.kind == "ssh" && app.credentials.contains_key(&l.id));
+    let encrypt_label = if has_ssh_plain { "Encrypt credentials ⚠" } else { "Encrypt credentials" };
+    f.render_widget(Paragraph::new(pill_row(encrypt_label, "", &[
         ("OFF", !app.config.settings.require_unlock_on_startup),
         ("ON",  app.config.settings.require_unlock_on_startup),
     ], active == 0)), chunks[1]);
@@ -1598,7 +1607,7 @@ fn action_row(label: &str, shortcut: &str, selected: bool) -> Line<'static> {
 
 /// Descriptions shown in the 'i' info popup for each settings item (indexed 0–10).
 const SETTING_INFO: &[(&str, &str)] = &[
-    ("Require unlock",    "Encrypts SSH passwords with your master password.\nWhen OFF, passwords are stored as plain JSON (600 perms).\nChanges take effect on next startup."),
+    ("Encrypt credentials", "When ON, SSH passwords are encrypted with a master password\nyou set on first use. When OFF, passwords are stored as plain\ntext in ~/.config/rummage/credentials.json (mode 600 —\nreadable only by you, but unencrypted on disk).\nChanges take effect on next startup."),
     ("Fuzzy match",          "When ON, letters can be non-adjacent (e.g. 'ac' matches 'abc').\nWhen OFF, letters must appear consecutively\n(e.g. 'abc' matches 'abcdef' but not 'axbxc')."),
     ("Search file content",  "When ON, also searches inside file contents (like grep).\nMuch slower than filename-only search.\n^F toggles this during a search session."),
     ("Search target",     "Controls what appears in results:\n  files — files only\n  dirs  — directories only\n  all   — both files and directories"),
@@ -1885,7 +1894,7 @@ fn render_popup_help(f: &mut Frame, area: Rect, app: &App) {
         let row_area = Rect::new(area.x, area.y + i as u16, text_w as u16, 1);
         let style = if line.starts_with("━") || line.starts_with("─") {
             Theme::dim()
-        } else if line.ends_with("(1)") && (line.starts_with("BOOKER") || line.starts_with("bs")) {
+        } else if line.ends_with("(1)") && (line.starts_with("RUMMAGE") || line.starts_with("rum")) {
             Theme::dim()
         } else if !line.starts_with(' ') && !line.is_empty() && line.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
             // Section headers: NAME, KEYBOARD SHORTCUTS, WILDCARD SEARCH, etc.
@@ -1930,7 +1939,7 @@ fn render_popup_help(f: &mut Frame, area: Rect, app: &App) {
 /// If the match is near an edge, extra context is pulled from the other side.
 fn content_preview_spans(content: &str, query: &str, max_width: usize, is_selected: bool) -> Vec<Span<'static>> {
     let base = if is_selected { Theme::selected() } else { Theme::dim() };
-    let highlight = Theme::highlight();
+    let highlight = if is_selected { Theme::highlight_selected() } else { Theme::highlight() };
 
     if content.is_empty() || max_width == 0 {
         return vec![];

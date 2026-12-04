@@ -28,7 +28,7 @@ fn log_err(msg: &str) {
     use std::os::unix::fs::OpenOptionsExt;
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true).append(true)
-        .mode(0o600).open("/tmp/booker-search-index.log")
+        .mode(0o600).open("/tmp/rummage-index.log")
     {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -189,7 +189,7 @@ fn rebuild_index_blocking(
             });
 
             let walker = ignore::WalkBuilder::new(root)
-                .hidden(false)
+                .hidden(true)
                 .git_ignore(true)
                 .filter_entry(|e| {
                     let name = e.file_name().to_string_lossy();
