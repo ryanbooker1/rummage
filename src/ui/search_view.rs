@@ -162,8 +162,8 @@ fn render_logo(f: &mut Frame, area: Rect, app: &App) {
         Span::styled("→",              Theme::primary()),
         Span::styled(" file browser",  Style::default().fg(FG4).bg(BG)),
     ];
-    let count_w: usize = count_str.chars().count();
-    let hint_w:  usize = hint_spans.iter().map(|s| s.content.chars().count()).sum();
+    let count_w: usize = count_str.width();
+    let hint_w:  usize = hint_spans.iter().map(|s| s.content.width()).sum();
     let inner_w  = w.saturating_sub(2);
     let pad = inner_w.saturating_sub(count_w + hint_w);
 
@@ -366,7 +366,7 @@ fn render_status_bar(f: &mut Frame, area: Rect, app: &App) {
                 format!("  {}  {} found", name_padded, found)
             };
 
-            let left_w = left.chars().count() as u16;
+            let left_w = left.width() as u16;
             let path_avail = inner.width.saturating_sub(left_w + 1);
             let row_area = Rect::new(inner.x, inner.y + row, inner.width, 1);
 
@@ -559,7 +559,7 @@ fn render_index_progress_row(f: &mut Frame, area: Rect, app: &App, max_name_w: u
 
     // Reserve space: label | space + [bar] pct%
     // "[" + bar_chars + "]" + " " + "100%" = bar_chars + 7 overhead chars minimum
-    let label_w = label.chars().count().min(area.width as usize / 2) as u16;
+    let label_w = label.width().min(area.width as usize / 2) as u16;
     let bar_area_w = area.width.saturating_sub(label_w);
 
     if label_w > 0 {
@@ -1939,7 +1939,7 @@ fn render_popup_help(f: &mut Frame, area: Rect, app: &App) {
 /// If the match is near an edge, extra context is pulled from the other side.
 fn content_preview_spans(content: &str, query: &str, max_width: usize, is_selected: bool) -> Vec<Span<'static>> {
     let base = if is_selected { Theme::selected() } else { Theme::dim() };
-    let highlight = Theme::highlight();
+    let highlight = if is_selected { Theme::highlight_selected() } else { Theme::highlight() };
 
     if content.is_empty() || max_width == 0 {
         return vec![];

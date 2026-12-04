@@ -1373,7 +1373,7 @@ async fn run_app(
                             }
                         }
                     }
-                    KeyCode::Char(' ') | KeyCode::Char('n') if key.code == KeyCode::Char(' ') || key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    KeyCode::Char(' ') | KeyCode::Char('n') | KeyCode::F(1) if key.code == KeyCode::Char(' ') || key.code == KeyCode::F(1) || key.modifiers.contains(KeyModifiers::CONTROL) => {
                         if let Some(fb) = app.fb.as_ref() {
                             if let Some(entry) = fb.middle.entries.get(fb.middle.selected) {
                                 let full_path = format!("{}/{}", fb.middle.path.trim_end_matches('/'), entry.name);
@@ -1772,7 +1772,7 @@ async fn run_app(
                         }
                     }
                 }
-                KeyCode::Char(' ') | KeyCode::Char('n') if key.code == KeyCode::Char(' ') || key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char(' ') | KeyCode::Char('n') | KeyCode::F(1) if key.code == KeyCode::Char(' ') || key.code == KeyCode::F(1) || key.modifiers.contains(KeyModifiers::CONTROL) => {
                     if let Some(fb) = app.fb.as_ref() {
                         if let Some(entry) = fb.middle.entries.get(fb.middle.selected) {
                             let full_path = format!("{}/{}", fb.middle.path.trim_end_matches('/'), entry.name);
