@@ -1263,7 +1263,7 @@ async fn run_app(
 
             // If a help topic was requested, open it in the configured editor
             if let Some(content) = app.pending_help_content.take() {
-                let tmp_path = std::env::temp_dir().join("booker-help.txt");
+                let tmp_path = std::env::temp_dir().join("rummage-help.txt");
                 if std::fs::write(&tmp_path, &content).is_ok() {
                     let editor = config.settings.editor.clone();
                     disable_raw_mode()?;
