@@ -105,7 +105,7 @@ pub fn search_names_live_async(
             let walker = walkdir::WalkDir::new(root)
                 .follow_links(false)
                 .into_iter()
-                .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'));
+                .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'));
             let mut walk_count = 0usize;
             for entry in walker.flatten() {
                 if cancel_rx.try_recv().is_ok() {
@@ -684,7 +684,7 @@ fn search_contents_blocking(
             let walker = walkdir::WalkDir::new(root)
                 .follow_links(false)
                 .into_iter()
-                .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'));
+                .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'));
 
             let mut file_count = 0usize;
 

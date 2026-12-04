@@ -192,6 +192,7 @@ fn rebuild_index_blocking(
                 .follow_links(false)
                 .into_iter()
                 .filter_entry(|e| {
+                    if e.depth() == 0 { return true; }
                     let name = e.file_name().to_string_lossy();
                     !name.starts_with('.') && !matches!(name.as_ref(),
                         "node_modules" | "Trash" | "__pycache__"

@@ -324,7 +324,7 @@ async fn run_content_search(
             let walker = walkdir::WalkDir::new(&loc.path)
                 .follow_links(false)
                 .into_iter()
-                .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'));
+                .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'));
             for entry in walker.flatten() {
                 if printed >= limit { break; }
                 let path = entry.path();
