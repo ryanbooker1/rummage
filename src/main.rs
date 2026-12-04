@@ -384,10 +384,9 @@ async fn run_app(
                                 }
                             }
                             app.seen_result_keys.insert(key);
-                            // Insert in descending-score order so the list stays sorted
-                            // throughout the search and the final sort is a no-op.
-                            let pos = app.results.partition_point(|x| x.score >= r.score);
-                            app.results.insert(pos, r);
+                            // Append to the end — sorting happens at finalize so the
+                            // viewport never jumps while the user is scrolling.
+                            app.results.push(r);
                         }
                     }
                     app.refresh_visible_count();
@@ -3358,7 +3357,8 @@ fn finalize_name_search(app: &mut App, db_file: &std::path::Path) {
         .collect();
     app.results.retain(|r| matches!(r.match_type, MatchType::Name));
 
-    // Results are already sorted by score (maintained via binary insertion during search).
+    // Sort name results by score descending now that the search is complete.
+    app.results.sort_by(|a, b| b.score.cmp(&a.score));
     // Re-append content results that arrived before name search finished.
     app.results.extend(content_results);
 
