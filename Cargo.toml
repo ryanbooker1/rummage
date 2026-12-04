@@ -8,19 +8,11 @@ default-run = "rum"
 name = "rum"
 path = "src/main.rs"
 
-[[bin]]
-name = "test_ssh_search"
-path = "src/bin/test_ssh_search.rs"
-
-[[bin]]
-name = "header_demo"
-path = "src/bin/header_demo.rs"
-
 [dependencies]
 ratatui = "0.28"
 crossterm = "0.27"
-tokio = { version = "1", features = ["full"] }
-rusqlite = { version = "0.31", features = ["bundled"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+rusqlite = "0.31"
 fuzzy-matcher = "0.3"
 aes-gcm = "0.10"
 argon2 = "0.5"
@@ -31,15 +23,28 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
 dirs = "5"
-chrono = { version = "0.4", features = ["serde"] }
+chrono = "0.4"
 anyhow = "1"
-socket2 = { version = "0.5", features = ["all"] }
+socket2 = "0.5"
 unicode-width = "0.1"
-syntect = { version = "5", default-features = false, features = ["default-syntaxes", "default-themes", "parsing", "yaml-load", "regex-fancy", "html", "plist-load"] }
+syntect = { version = "5", default-features = false, features = ["default-syntaxes", "parsing", "yaml-load", "regex-fancy", "plist-load"] }
 base64 = "0.22"
 zeroize = { version = "1", features = ["zeroize_derive"] }
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
+
+[[bin]]
+name = "test_ssh_search"
+path = "src/bin/test_ssh_search.rs"
+required-features = ["dev-tools"]
+
+[[bin]]
+name = "header_demo"
+path = "src/bin/header_demo.rs"
+required-features = ["dev-tools"]
+
+[features]
+dev-tools = []
 
 [dev-dependencies]
 tempfile = "3"

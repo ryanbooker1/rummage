@@ -20,8 +20,7 @@ fn set_tcp_keepalive(tcp: &TcpStream) {
     let sock = SockRef::from(tcp);
     let ka = TcpKeepalive::new()
         .with_time(Duration::from_secs(30))     // idle before first probe
-        .with_interval(Duration::from_secs(10)) // interval between probes
-        .with_retries(6);                        // fail after 6 missed probes
+        .with_interval(Duration::from_secs(10)); // interval between probes
     let _ = sock.set_tcp_keepalive(&ka);
 }
 
