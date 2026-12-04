@@ -58,7 +58,7 @@ fn check_host_key(session: &Session, host: &str, port: u16) -> Result<()> {
 
     let known_hosts_path = dirs::config_dir()
         .unwrap_or_else(|| std::path::PathBuf::from(".config"))
-        .join("booker-search")
+        .join("rummage")
         .join("known_hosts");
 
     let mut known_hosts = session.known_hosts().context("Failed to initialise known_hosts")?;
@@ -80,7 +80,7 @@ fn check_host_key(session: &Session, host: &str, port: u16) -> Result<()> {
         CheckResult::NotFound => {
             // Trust-on-first-use: store the key and proceed.
             known_hosts
-                .add(&host_entry, key, "booker-search", fmt)
+                .add(&host_entry, key, "rummage", fmt)
                 .context("Failed to add host key to known_hosts")?;
             if let Some(parent) = known_hosts_path.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -226,7 +226,7 @@ impl SshClient {
                         use std::io::Write;
                         use std::os::unix::fs::OpenOptionsExt;
                         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
-                            .mode(0o600).open("/tmp/bs-ssh-exec.log") {
+                            .mode(0o600).open("/tmp/rum-ssh-exec.log") {
                             let _ = writeln!(f, "exec_streamed '{}': read error after {} bytes buffered: {:?} ({})",
                                 command, buf.len(), e.kind(), e);
                         }

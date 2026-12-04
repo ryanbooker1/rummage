@@ -9,40 +9,40 @@ use crate::config::Config;
 use crate::search;
 
 #[derive(Parser, Debug)]
-#[command(name = "bs")]
+#[command(name = "rum")]
 #[command(about = "Fuzzy file finder with SSH support")]
-#[command(long_about = "bs — fuzzy file finder with SSH support.\n\nRun without arguments to open the interactive TUI.\nProvide a QUERY to search non-interactively and print matching paths to stdout.")]
+#[command(long_about = "rum — fuzzy file finder with SSH support.\n\nRun without arguments to open the interactive TUI.\nProvide a QUERY to search non-interactively and print matching paths to stdout.")]
 #[command(version)]
 pub struct Cli {
     /// Search query (omit to open the interactive TUI)
     pub query: Option<String>,
 
-    /// What to search: files, dirs, all, content
-    #[arg(short, long, default_value = "files", value_name = "TARGET")]
-    pub target: String,
+    /// What to search: files, dirs, all, content (default: from saved settings)
+    #[arg(short = 't', long = "search-target", value_name = "TARGET")]
+    pub target: Option<String>,
 
-    /// Search mode: index, live, both
-    #[arg(short, long, default_value = "both", value_name = "MODE")]
-    pub mode: String,
+    /// Search mode: index, live, both (default: from saved settings)
+    #[arg(short = 's', long = "search-mode", value_name = "MODE")]
+    pub mode: Option<String>,
 
-    /// Also search inside file contents (grep)
-    #[arg(short = 'f', long = "content")]
+    /// Search inside file contents (default: from saved settings)
+    #[arg(short = 'f', long = "search-file-content")]
     pub content_search: bool,
 
-    /// Case-sensitive matching
-    #[arg(short = 'c', long)]
+    /// Case-sensitive matching (default: from saved settings)
+    #[arg(short = 'a', long = "case-sensitive")]
     pub case_sensitive: bool,
 
-    /// Consecutive matching: query characters must appear in order with no gaps
+    /// Enable fuzzy matching: letters can be non-adjacent (e.g. 'ac' matches 'abc') (default: from saved settings)
     #[arg(short = 'z', long)]
-    pub consecutive: bool,
+    pub fuzzy: bool,
 
     /// Restrict to a location by name or ID
     #[arg(short, long, value_name = "LOCATION")]
     pub location: Option<String>,
 
-    /// Maximum number of results to output
-    #[arg(short = 'n', long, default_value = "100", value_name = "N")]
+    /// Maximum number of results to output (0 = unlimited)
+    #[arg(short = 'n', long, default_value = "0", value_name = "N")]
     pub limit: usize,
 
     /// Separate output paths with NUL bytes instead of newlines (for xargs -0)
@@ -62,11 +62,21 @@ pub async fn run_cli(
     };
 
     if query.len() < 2 {
-        eprintln!("bs: query must be at least 2 characters");
+        eprintln!("rum: query must be at least 2 characters");
         std::process::exit(1);
     }
 
-    let target = match cli.target.as_str() {
+    // Resolve each option: CLI flag takes priority, then saved config settings.
+    let target_str = cli.target.as_deref().unwrap_or(&config.settings.search_target).to_string();
+    let mode_str   = cli.mode.as_deref().unwrap_or(&config.settings.search_mode).to_string();
+    let use_content        = cli.content_search || config.settings.content_search;
+    let use_case_sensitive = cli.case_sensitive || config.settings.case_sensitive_search;
+    // --fuzzy turns fuzzy ON (consecutive OFF); without the flag, use the saved setting.
+    let use_consecutive = if cli.fuzzy { false } else { config.settings.consecutive_search };
+    // 0 = unlimited; use a sentinel that won't overflow when doubled in comparisons.
+    let limit = if cli.limit == 0 { usize::MAX / 2 } else { cli.limit };
+
+    let target = match target_str.as_str() {
         "dirs"    => SearchTarget::Folders,
         "all"     => SearchTarget::Both,
         "content" => SearchTarget::Content,
@@ -82,7 +92,7 @@ pub async fn run_cli(
 
     if let Some(ref wanted) = cli.location {
         if loc_filter.is_none() {
-            eprintln!("bs: location {:?} not found", wanted);
+            eprintln!("rum: location {:?} not found", wanted);
             std::process::exit(1);
         }
     }
@@ -94,8 +104,8 @@ pub async fn run_cli(
     if target != SearchTarget::Content {
         let results = run_name_search(
             &query, config, &credentials, &file_index,
-            target, cli.consecutive, cli.case_sensitive,
-            &loc_filter, cli.limit, &cli.mode,
+            target, use_consecutive, use_case_sensitive,
+            &loc_filter, limit, &mode_str,
         ).await;
 
         for r in &results {
@@ -112,10 +122,10 @@ pub async fn run_cli(
     }
 
     // ── Content search ───────────────────────────────────────────────────────
-    if cli.content_search || target == SearchTarget::Content {
+    if use_content || target == SearchTarget::Content {
         run_content_search(
             &query, config, &credentials,
-            cli.case_sensitive, &loc_filter, cli.limit, sep,
+            use_case_sensitive, &loc_filter, limit, sep,
         ).await;
     }
 }
@@ -186,6 +196,10 @@ async fn run_name_search(
     let mut results: Vec<crate::app::SearchResult> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
+    use std::io::IsTerminal;
+    let stderr_tty = std::io::stderr().is_terminal();
+    let mut progress_shown = false;
+
     while pending > 0 {
         match rx.recv().await {
             Some(NameSearchMsg::Batch(batch)) => {
@@ -201,12 +215,45 @@ async fn run_name_search(
                 pending = pending.saturating_sub(1);
             }
             Some(NameSearchMsg::Error(e)) => {
-                eprintln!("bs: {}", e);
+                if progress_shown { eprint!("\r\x1b[K"); }
+                eprintln!("rum: {}", e);
+                progress_shown = false;
                 pending = pending.saturating_sub(1);
             }
-            Some(_) => {}
+            Some(NameSearchMsg::Searching { count, current_dir, .. }) => {
+                if stderr_tty {
+                    use std::io::Write;
+                    if count > 0 {
+                        eprint!("\r\x1b[K  scanning: {} ({} found)", current_dir, count);
+                    } else {
+                        eprint!("\r\x1b[K  scanning: {}", current_dir);
+                    }
+                    let _ = std::io::stderr().flush();
+                    progress_shown = true;
+                }
+            }
+            Some(NameSearchMsg::IndexProgress { processed, total }) => {
+                if stderr_tty {
+                    use std::io::Write;
+                    if total > 0 {
+                        let pct = processed * 100 / total;
+                        eprint!("\r\x1b[K  searching index: {}/{} ({}%)", processed, total, pct);
+                    } else {
+                        eprint!("\r\x1b[K  searching index…");
+                    }
+                    let _ = std::io::stderr().flush();
+                    progress_shown = true;
+                }
+            }
             None => break,
         }
+    }
+
+    // Clear the progress line before printing results.
+    if progress_shown {
+        use std::io::Write;
+        eprint!("\r\x1b[K");
+        let _ = std::io::stderr().flush();
     }
 
     // Sort by score descending and truncate.
@@ -233,21 +280,39 @@ async fn run_content_search(
         if printed >= limit { break; }
 
         if loc.kind == "local" {
-            let mut args: Vec<&str> = vec!["-rn"];
-            if !case_sensitive { args.push("-i"); }
-            args.extend_from_slice(&["--", query, &loc.path]);
-            if let Ok(out) = std::process::Command::new("grep").args(&args).output() {
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
+            use std::io::{IsTerminal, Write};
+            let stderr_tty = std::io::stderr().is_terminal();
+            let query_lower = query.to_lowercase();
+            let walker = ignore::WalkBuilder::new(&loc.path)
+                .hidden(true)
+                .git_ignore(true)
+                .build();
+            for entry in walker.flatten() {
+                if printed >= limit { break; }
+                let path = entry.path();
+                if !path.is_file() { continue; }
+                let path_str = path.to_string_lossy().into_owned();
+                if stderr_tty {
+                    eprint!("\r\x1b[K  {}", path_str);
+                    let _ = std::io::stderr().flush();
+                }
+                let Ok(content) = std::fs::read_to_string(path) else { continue };
+                for (i, line) in content.lines().enumerate() {
                     if printed >= limit { break; }
-                    // grep format: path:lineno:text
-                    let mut parts = line.splitn(3, ':');
-                    if let (Some(path), Some(ln), Some(text)) =
-                        (parts.next(), parts.next(), parts.next())
-                    {
-                        print!("{}:{}:{}{}", path, ln, text, sep);
+                    let matched = if case_sensitive {
+                        line.contains(query)
+                    } else {
+                        line.to_lowercase().contains(&query_lower)
+                    };
+                    if matched {
+                        print!("{}:{}:{}{}", path_str, i + 1, line, sep);
                         printed += 1;
                     }
                 }
+            }
+            if stderr_tty {
+                eprint!("\r\x1b[K");
+                let _ = std::io::stderr().flush();
             }
         } else if loc.kind == "ssh" {
             if let Some(password) = credentials.get(&loc.id) {
@@ -264,7 +329,7 @@ async fn run_content_search(
                         );
                     }
                     Err(e) => {
-                        eprintln!("bs: SSH connect failed for '{}': {}", loc.name, e);
+                        eprintln!("rum: SSH connect failed for '{}': {}", loc.name, e);
                     }
                 }
             }

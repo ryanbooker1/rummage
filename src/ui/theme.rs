@@ -26,8 +26,8 @@ impl Theme {
     pub fn warning()        -> Style { Style::default().fg(YELLOW) }
     pub fn error()          -> Style { Style::default().fg(RED) }
     pub fn selected()       -> Style { Style::default().fg(YELLOW).add_modifier(Modifier::BOLD) }
-    pub fn name_badge()     -> Style { Style::default().fg(BG).bg(BLUE) }
-    pub fn content_badge()  -> Style { Style::default().fg(BG).bg(PURPLE) }
+    pub fn name_badge()     -> Style { Style::default().fg(BLUE).add_modifier(Modifier::BOLD) }
+    pub fn content_badge()  -> Style { Style::default().fg(PURPLE).add_modifier(Modifier::BOLD) }
     pub fn title()          -> Style { Style::default().fg(AQUA).add_modifier(Modifier::BOLD) }
     pub fn normal()         -> Style { Style::default().fg(FG) }
     pub fn dim()            -> Style { Style::default().fg(FG4) }
@@ -75,7 +75,7 @@ impl Theme {
     pub fn pane_inactive()  -> Style { Style::default().fg(BG4) }
 
     /// Directory badge in results list
-    pub fn dir_badge()      -> Style { Style::default().fg(BG).bg(YELLOW) }
+    pub fn dir_badge()      -> Style { Style::default().fg(YELLOW).add_modifier(Modifier::BOLD) }
     /// Directory entry in file browser (matches nvim GruvboxGreen / Directory)
     pub fn dir()            -> Style { Style::default().fg(GREEN) }
     /// Hidden directory entry (muted green)

@@ -12,7 +12,7 @@ pub enum Screen {
     AddLocation { editing_id: Option<String> },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum InputField {
     Name,
     Type,
@@ -33,19 +33,6 @@ impl InputField {
             InputField::SshPort => 4,
             InputField::SshUser => 5,
             InputField::SshPassword => 6,
-        }
-    }
-
-    pub fn from_index(i: usize) -> Self {
-        match i {
-            0 => InputField::Name,
-            1 => InputField::Type,
-            2 => InputField::Path,
-            3 => InputField::SshHost,
-            4 => InputField::SshPort,
-            5 => InputField::SshUser,
-            6 => InputField::SshPassword,
-            _ => InputField::Name,
         }
     }
 
@@ -181,6 +168,8 @@ pub struct LocationForm {
     pub focused_field: usize,
     pub is_ssh: bool,
     pub cursor_pos: usize,
+    /// True after the first Enter on a sensitive path — next Enter saves anyway.
+    pub path_warn_shown: bool,
 }
 
 impl Default for LocationForm {
@@ -198,6 +187,7 @@ impl Default for LocationForm {
             focused_field: 0,
             is_ssh: false,
             cursor_pos: 0,
+            path_warn_shown: false,
         }
     }
 }
@@ -209,6 +199,31 @@ impl LocationForm {
 
     pub fn field_count(&self) -> usize {
         if self.is_ssh { 7 } else { 3 }
+    }
+
+    /// Display order for form fields — single source of truth used by both
+    /// the renderer and the key-handler.
+    pub fn fields_in_order(&self) -> Vec<InputField> {
+        if self.is_ssh {
+            vec![
+                InputField::Name,
+                InputField::Type,
+                InputField::SshHost,
+                InputField::SshPort,
+                InputField::Path,
+                InputField::SshUser,
+                InputField::SshPassword,
+            ]
+        } else {
+            vec![InputField::Name, InputField::Type, InputField::Path]
+        }
+    }
+
+    pub fn current_field(&self) -> InputField {
+        self.fields_in_order()
+            .get(self.focused_field)
+            .copied()
+            .unwrap_or(InputField::Name)
     }
 }
 
@@ -437,6 +452,10 @@ pub struct App {
     /// True when a debounce timer is active (query changed but search hasn't started yet).
     /// Set by the main loop before each draw; prevents rendering "complete" state during typing.
     pub search_pending: bool,
+    /// Fires once when the background index load (deferred from startup) completes.
+    pub index_load_done_rx: Option<tokio::sync::oneshot::Receiver<()>>,
+    /// True while the "plain-text credentials" warning popup is showing in the location form.
+    pub ssh_plain_warn: bool,
 }
 
 impl App {
@@ -444,6 +463,9 @@ impl App {
         let has_ssh = config.locations.iter().any(|l| l.kind == "ssh" && l.enabled);
         let require_unlock = config.settings.require_unlock_on_startup;
         let content_search = config.settings.content_search;
+        // Extract cached counts before config is moved into the struct.
+        let cached_location_counts = config.index_counts.clone();
+        let cached_total: usize = config.index_counts.values().sum();
         let search_target = match config.settings.search_target.as_str() {
             "dirs"    => SearchTarget::Folders,
             "all"     => SearchTarget::Both,
@@ -505,8 +527,8 @@ impl App {
             completed_locations: std::collections::HashSet::new(),
             pending_help_content: None,
             search_stopped: false,
-            index_location_counts: HashMap::new(),
-            index_total_count: 0,
+            index_location_counts: cached_location_counts,
+            index_total_count: cached_total,
             active_location: None,
             search_mode,
             status_bar_expanded,
@@ -533,6 +555,8 @@ impl App {
             location_popup_selected: 0,
             show_debug_overlay: false,
             search_pending: false,
+            index_load_done_rx: None,
+            ssh_plain_warn: false,
         }
     }
 
@@ -550,7 +574,9 @@ impl App {
             for f in idx.iter() {
                 *counts.entry(f.location_id.clone()).or_insert(0) += 1;
             }
-            self.index_location_counts = counts;
+            self.index_location_counts = counts.clone();
+            // Mirror into config so callers that follow with config.save() persist the counts.
+            self.config.index_counts = counts;
         }
     }
 

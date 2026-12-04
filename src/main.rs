@@ -48,13 +48,18 @@ use crypto::CredentialStore;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Restore default SIGPIPE handling so piping output to head/grep/etc. exits
+    // cleanly instead of panicking with "failed printing to stdout: Broken pipe".
+    #[cfg(unix)]
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL); }
+
     // Parse CLI args first so --help / --version / bad-args exit before any I/O.
     let cli_args = cli::Cli::parse();
 
     // Load config
     let mut config = Config::load().context("Failed to load config")?;
     debug::set_level(config.settings.debug_level);
-    debug::log(2, "booker-search starting");
+    debug::log(2, "rummage starting");
 
     // Open / create DB
     let db_file = db_path();
@@ -63,18 +68,50 @@ async fn main() -> Result<()> {
         db::create_tables(&conn)?;
     }
 
-    // Load file index into memory
     let file_index: Arc<RwLock<Vec<app::IndexedFile>>> = Arc::new(RwLock::new(Vec::new()));
-    {
-        let conn = db::open_db(&db_file)?;
-        let files = db::load_all_files(&conn, &config.locations)?;
-        if let Ok(mut idx) = file_index.write() {
-            *idx = files;
+
+    // CLI mode: load the index synchronously so searches work immediately.
+    if cli_args.query.is_some() {
+        {
+            let conn = db::open_db(&db_file)?;
+            let files = db::load_all_files(&conn, &config.locations)?;
+            if let Ok(mut idx) = file_index.write() {
+                *idx = files;
+            }
         }
+        // Load credentials
+        let credentials = if !config.settings.require_unlock_on_startup {
+            crypto::load_plain(&credentials_plain_path()).unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
+        cli::run_cli(&cli_args, &config, credentials, file_index).await;
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        std::process::exit(0);
     }
 
+    // TUI mode: build App immediately (counts seeded from cached config values),
+    // then load the full index in the background so the TUI opens instantly.
     let mut app = App::new(config.clone(), file_index.clone());
-    app.refresh_index_counts(); // populate cache from index loaded above
+
+    {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let file_index_bg = file_index.clone();
+        let db_file_bg = db_file.clone();
+        let locations_bg = config.locations.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Ok(conn) = db::open_db(&db_file_bg) {
+                if let Ok(files) = db::load_all_files(&conn, &locations_bg) {
+                    if let Ok(mut idx) = file_index_bg.write() {
+                        *idx = files;
+                    }
+                }
+            }
+            let _ = done_tx.send(());
+        });
+        app.index_load_done_rx = Some(done_rx);
+    }
 
     // If plain credential storage is enabled, load credentials immediately without prompting
     if !config.settings.require_unlock_on_startup {
@@ -86,12 +123,6 @@ async fn main() -> Result<()> {
         }
         // Always consider "unlocked" in non-secure mode (no password protection)
         app.master_password_unlocked = true;
-    }
-
-    // Dispatch to non-TUI mode when a query was given.
-    if cli_args.query.is_some() {
-        cli::run_cli(&cli_args, &config, app.credentials.clone(), file_index).await;
-        return Ok(());
     }
 
     // Setup terminal
@@ -173,6 +204,20 @@ async fn run_app(
             }
         }
 
+        // Check whether the background index load (deferred from startup) has finished.
+        let index_load_just_done = if let Some(rx) = &mut app.index_load_done_rx {
+            matches!(rx.try_recv(), Ok(()))
+        } else {
+            false
+        };
+        if index_load_just_done {
+            app.index_load_done_rx = None;
+            app.refresh_index_counts();
+            config.index_counts = app.config.index_counts.clone();
+            config.save().ok();
+            app.config = config.clone();
+        }
+
         // Check for index channel messages — drain into Vec first to avoid borrow issues
         let index_msgs: Vec<IndexMsg> = if let Some(rx) = &mut app.index_rx {
             let mut msgs = Vec::new();
@@ -207,7 +252,11 @@ async fn run_app(
                     // Extract location name from error message for persistent display
                     let short = if let Some(rest) = msg.strip_prefix("SSH failed for '") {
                         let loc_name = rest.split('\'').next().unwrap_or(&msg).to_string();
-                        let err = msg.split(':').last().unwrap_or("connection failed").trim().to_string();
+                        let err = if msg.contains("key has changed") || msg.contains("man-in-the-middle") {
+                            "⚠ HOST KEY MISMATCH — possible attack (see ^N for details)".to_string()
+                        } else {
+                            msg.split(':').last().unwrap_or("connection failed").trim().to_string()
+                        };
                         (loc_name, err)
                     } else {
                         ("unknown".to_string(), msg.chars().take(60).collect())
@@ -227,6 +276,7 @@ async fn run_app(
             }
             app.refresh_index_counts();
             config.last_db_build = Some(chrono::Utc::now().to_rfc3339());
+            config.index_counts = app.config.index_counts.clone();
             config.save().ok();
             app.config = config.clone();
             app.set_status("Index rebuilt successfully", StatusLevel::Success);
@@ -347,7 +397,11 @@ async fn run_app(
                 NameSearchMsg::Error(msg) => {
                     // Extract location name from "SSH connect failed for 'X'" or similar
                     let loc_name = msg.split('\'').nth(1).unwrap_or("SSH").to_string();
-                    let short_err = msg.split(':').last().unwrap_or(&msg).trim().to_string();
+                    let short_err = if msg.contains("key has changed") || msg.contains("man-in-the-middle") {
+                        "⚠ HOST KEY MISMATCH — possible attack (see ^N for details)".to_string()
+                    } else {
+                        msg.split(':').last().unwrap_or(&msg).trim().to_string()
+                    };
                     if !app.location_errors.iter().any(|(n, _)| n == &loc_name) {
                         app.location_errors.push((loc_name, short_err));
                     }
@@ -1319,7 +1373,7 @@ async fn run_app(
                             }
                         }
                     }
-                    KeyCode::Char(' ') | KeyCode::Char('n') if key.code == KeyCode::Char(' ') || key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    KeyCode::Char(' ') | KeyCode::Char('n') | KeyCode::F(1) if key.code == KeyCode::Char(' ') || key.code == KeyCode::F(1) || key.modifiers.contains(KeyModifiers::CONTROL) => {
                         if let Some(fb) = app.fb.as_ref() {
                             if let Some(entry) = fb.middle.entries.get(fb.middle.selected) {
                                 let full_path = format!("{}/{}", fb.middle.path.trim_end_matches('/'), entry.name);
@@ -1718,7 +1772,7 @@ async fn run_app(
                         }
                     }
                 }
-                KeyCode::Char(' ') | KeyCode::Char('n') if key.code == KeyCode::Char(' ') || key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char(' ') | KeyCode::Char('n') | KeyCode::F(1) if key.code == KeyCode::Char(' ') || key.code == KeyCode::F(1) || key.modifiers.contains(KeyModifiers::CONTROL) => {
                     if let Some(fb) = app.fb.as_ref() {
                         if let Some(entry) = fb.middle.entries.get(fb.middle.selected) {
                             let full_path = format!("{}/{}", fb.middle.path.trim_end_matches('/'), entry.name);
@@ -2629,9 +2683,34 @@ async fn handle_form_input(
     db_file: &std::path::Path,
     terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
 ) -> Result<()> {
+    // Handle the plain-text SSH warning popup before anything else.
+    if app.ssh_plain_warn {
+        match code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                app.config.settings.require_unlock_on_startup = true;
+                config.settings.require_unlock_on_startup = true;
+                config.save().ok();
+                app.form.is_ssh = true;
+                app.ssh_plain_warn = false;
+            }
+            // N, Enter, or Esc all dismiss; Esc cancels the switch, N/Enter proceed plain.
+            KeyCode::Esc => {
+                app.ssh_plain_warn = false;
+                // Don't switch to SSH.
+            }
+            _ => {
+                // N, Enter, or any other key → proceed without encryption.
+                app.form.is_ssh = true;
+                app.ssh_plain_warn = false;
+            }
+        }
+        return Ok(());
+    }
+
     let field_count = app.form.field_count();
     let focused = app.form.focused_field;
-    let current_field = InputField::from_index(focused);
+    let current_field = app.form.current_field();
+    let storage = current_field.index();
 
     match code {
         KeyCode::Esc => {
@@ -2647,7 +2726,7 @@ async fn handle_form_input(
         }
         KeyCode::Tab | KeyCode::Down => {
             app.form.focused_field = (focused + 1) % field_count;
-            app.form.cursor_pos = app.form.fields[app.form.focused_field].chars().count();
+            app.form.cursor_pos = app.form.fields[app.form.current_field().index()].chars().count();
             app.clear_status();
         }
         KeyCode::BackTab | KeyCode::Up => {
@@ -2656,13 +2735,18 @@ async fn handle_form_input(
             } else {
                 focused - 1
             };
-            app.form.cursor_pos = app.form.fields[app.form.focused_field].chars().count();
+            app.form.cursor_pos = app.form.fields[app.form.current_field().index()].chars().count();
             app.clear_status();
         }
         KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right
             if current_field == InputField::Type =>
         {
-            app.form.is_ssh = !app.form.is_ssh;
+            let switching_to_ssh = !app.form.is_ssh;
+            if switching_to_ssh && !app.config.settings.require_unlock_on_startup {
+                app.ssh_plain_warn = true;
+            } else {
+                app.form.is_ssh = !app.form.is_ssh;
+            }
             app.clear_status();
         }
         KeyCode::Left => {
@@ -2671,7 +2755,7 @@ async fn handle_form_input(
             }
         }
         KeyCode::Right => {
-            let len = app.form.fields[focused].chars().count();
+            let len = app.form.fields[storage].chars().count();
             if app.form.cursor_pos < len {
                 app.form.cursor_pos += 1;
             }
@@ -2680,7 +2764,7 @@ async fn handle_form_input(
             app.form.cursor_pos = 0;
         }
         KeyCode::End => {
-            app.form.cursor_pos = app.form.fields[focused].chars().count();
+            app.form.cursor_pos = app.form.fields[storage].chars().count();
         }
         KeyCode::Char('z') if app.form.is_ssh && modifiers.contains(KeyModifiers::CONTROL) => {
             if app.form.is_ssh {
@@ -2755,7 +2839,7 @@ async fn handle_form_input(
         }
         KeyCode::Backspace => {
             if current_field != InputField::Type && app.form.cursor_pos > 0 {
-                let val = &mut app.form.fields[focused];
+                let val = &mut app.form.fields[storage];
                 let byte_pos = val.char_indices()
                     .nth(app.form.cursor_pos - 1)
                     .map(|(i, _)| i)
@@ -2767,7 +2851,7 @@ async fn handle_form_input(
         }
         KeyCode::Delete => {
             if current_field != InputField::Type {
-                let val = &mut app.form.fields[focused];
+                let val = &mut app.form.fields[storage];
                 let len = val.chars().count();
                 if app.form.cursor_pos < len {
                     let byte_pos = val.char_indices()
@@ -2788,7 +2872,7 @@ async fn handle_form_input(
                 } else {
                     c
                 };
-                let val = &mut app.form.fields[focused];
+                let val = &mut app.form.fields[storage];
                 let byte_pos = val.char_indices()
                     .nth(app.form.cursor_pos)
                     .map(|(i, _)| i)
@@ -2839,6 +2923,18 @@ async fn save_location_form(
         return Ok(());
     }
 
+    // Path safety hint — warn once if the path looks like it contains credentials.
+    const SENSITIVE_DIRS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube", ".password-store"];
+    let path_lc = path.to_lowercase();
+    if SENSITIVE_DIRS.iter().any(|d| path_lc.contains(d)) && !app.form.path_warn_shown {
+        app.form.path_warn_shown = true;
+        app.set_status(
+            "⚠ This path may contain sensitive files — filenames will be indexed. Press Enter again to confirm.",
+            StatusLevel::Warning,
+        );
+        return Ok(());
+    }
+
     let kind = if app.form.is_ssh { "ssh" } else { "local" };
 
     if kind == "local" {
@@ -2869,6 +2965,8 @@ async fn save_location_form(
         (None, 22u16, None, String::new())
     };
 
+    let had_ssh_password = app.form.is_ssh && !ssh_password.is_empty();
+
     if let Some(id) = editing_id {
         // Update existing
         if let Some(loc) = config.locations.iter_mut().find(|l| &l.id == id) {
@@ -2880,7 +2978,7 @@ async fn save_location_form(
             loc.ssh_user = ssh_user;
         }
         // Update credentials if SSH
-        if app.form.is_ssh && !ssh_password.is_empty() {
+        if had_ssh_password {
             app.credentials.insert(id.clone(), ssh_password);
             save_credentials(app, config)?;
         }
@@ -2899,7 +2997,7 @@ async fn save_location_form(
         };
         config.locations.push(loc);
 
-        if app.form.is_ssh && !ssh_password.is_empty() {
+        if had_ssh_password {
             app.credentials.insert(id, ssh_password);
             save_credentials(app, config)?;
         }
@@ -2915,7 +3013,13 @@ async fn save_location_form(
     } else {
         app.screen = Screen::Config;
     }
-    app.location_saved_msg = Some("Location saved — press ^R to rebuild index".to_string());
+    let plain_cred = had_ssh_password
+        && !app.config.settings.require_unlock_on_startup;
+    app.location_saved_msg = Some(if plain_cred {
+        "Saved — ⚠ plain text password · enable Encrypt credentials in Settings".to_string()
+    } else {
+        "Location saved — press ^R to rebuild index".to_string()
+    });
 
     Ok(())
 }
@@ -3580,7 +3684,7 @@ fn open_ssh_file(
     // SSH_ASKPASS_REQUIRE=force tells OpenSSH ≥8.4 to always use it, even on a tty.
     let askpass_path: Option<String> = if let Some(ref pw) = password {
         use std::os::unix::fs::OpenOptionsExt;
-        let path = format!("/tmp/bs-askpass-{}", std::process::id());
+        let path = format!("/tmp/rum-askpass-{}", std::process::id());
         let result: std::io::Result<()> = (|| {
             // create_new + mode 0o700 is atomic — no race window between create and chmod.
             let mut f = std::fs::OpenOptions::new()

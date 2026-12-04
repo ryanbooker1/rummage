@@ -1,13 +1,13 @@
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
 
 use crate::app::{App, InputField, Screen, StatusLevel};
-use crate::ui::theme::{Theme, BG, FG, FG4, AQUA, YELLOW};
+use crate::ui::theme::{Theme, BG, FG, FG4, AQUA, YELLOW, GREEN};
 
 pub fn render(f: &mut Frame, app: &App) {
     let area = f.area();
@@ -30,6 +30,9 @@ pub fn render(f: &mut Frame, app: &App) {
     // Add/Edit modal overlay
     if let Screen::AddLocation { .. } = &app.screen {
         render_location_form(f, area, app);
+        if app.ssh_plain_warn {
+            render_ssh_plain_warn(f, area);
+        }
     }
 
     // Delete confirmation overlay
@@ -99,9 +102,21 @@ fn render_locations(f: &mut Frame, area: Rect, app: &App) {
             let kind_display = if loc.kind == "ssh" {
                 let host = loc.ssh_host.as_deref().unwrap_or("unknown");
                 let user = loc.ssh_user.as_deref().unwrap_or("user");
-                format!("(ssh: {}@{}:{})", user, host, loc.ssh_port)
+                format!("(ssh: {}@{}:{}) ", user, host, loc.ssh_port)
             } else {
                 "(local)".to_string()
+            };
+
+            // Credential storage badge for SSH locations that have a saved password.
+            let has_cred = loc.kind == "ssh" && app.credentials.contains_key(&loc.id);
+            let (cred_badge, cred_style) = if has_cred {
+                if app.config.settings.require_unlock_on_startup {
+                    ("[enc]", Style::default().fg(GREEN))
+                } else {
+                    ("[plain]", Style::default().fg(YELLOW))
+                }
+            } else {
+                ("", Style::default().fg(FG4))
             };
 
             let line = Line::from(vec![
@@ -112,6 +127,7 @@ fn render_locations(f: &mut Frame, area: Rect, app: &App) {
                 Span::styled(path_display, Theme::dim()),
                 Span::raw("  "),
                 Span::styled(kind_display, Theme::dim()),
+                Span::styled(cred_badge, cred_style),
             ]);
 
             ListItem::new(line)
@@ -194,19 +210,7 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
     let inner = block.inner(modal_area);
     f.render_widget(block, modal_area);
 
-    let fields_to_show: Vec<InputField> = if app.form.is_ssh {
-        vec![
-            InputField::Name,
-            InputField::Type,
-            InputField::Path,
-            InputField::SshHost,
-            InputField::SshPort,
-            InputField::SshUser,
-            InputField::SshPassword,
-        ]
-    } else {
-        vec![InputField::Name, InputField::Type, InputField::Path]
-    };
+    let fields_to_show = app.form.fields_in_order();
 
     let num_fields = fields_to_show.len();
 
@@ -242,15 +246,20 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
         );
 
         let input_line = if field == &InputField::Type {
-            // Render as a clear toggle button
-            let (local_style, ssh_style) = if app.form.is_ssh {
+            // Render as radio-button style toggle — no background fill to avoid
+            // looking like a selected row.
+            let (local_indicator, ssh_indicator, local_style, ssh_style) = if app.form.is_ssh {
                 (
+                    "○",
+                    "◉",
                     Style::default().fg(FG4).bg(BG),
-                    Style::default().fg(BG).bg(AQUA),
+                    Style::default().fg(AQUA).bg(BG).add_modifier(Modifier::BOLD),
                 )
             } else {
                 (
-                    Style::default().fg(BG).bg(AQUA),
+                    "◉",
+                    "○",
+                    Style::default().fg(AQUA).bg(BG).add_modifier(Modifier::BOLD),
                     Style::default().fg(FG4).bg(BG),
                 )
             };
@@ -261,10 +270,12 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
             };
             Line::from(vec![
                 Span::styled("  ", Style::default().bg(BG)),
-                Span::styled(" Local ", local_style),
-                Span::styled("  ", Style::default().bg(BG)),
-                Span::styled(" SSH ", ssh_style),
-                Span::styled("  ◄► or Space to switch", hint_style),
+                Span::styled(local_indicator, local_style),
+                Span::styled(" Local", Style::default().fg(FG4).bg(BG)),
+                Span::styled("    ", Style::default().bg(BG)),
+                Span::styled(ssh_indicator, ssh_style),
+                Span::styled(" SSH", Style::default().fg(FG4).bg(BG)),
+                Span::styled("    ◄► or Space to switch", hint_style),
             ])
         } else {
             let value = if field == &InputField::SshPassword {
@@ -348,6 +359,67 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
             footer_area,
         );
     }
+}
+
+pub fn render_ssh_plain_warn(f: &mut Frame, area: Rect) {
+    use ratatui::style::Color;
+    let modal_width = 52u16.min(area.width.saturating_sub(4));
+    let modal_height = 7u16;
+    let x = (area.width.saturating_sub(modal_width)) / 2;
+    let y = (area.height.saturating_sub(modal_height)) / 2;
+    let modal_area = Rect::new(x, y, modal_width, modal_height);
+
+    f.render_widget(Clear, modal_area);
+
+    let block = Block::default()
+        .style(Style::default().bg(BG))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(YELLOW))
+        .title(Span::styled(" ⚠ Security Warning ", Style::default().fg(YELLOW)));
+
+    let inner = block.inner(modal_area);
+    f.render_widget(block, modal_area);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(2), // warning text
+            Constraint::Length(1), // blank
+            Constraint::Length(1), // question
+            Constraint::Min(1),    // controls
+        ])
+        .split(inner);
+
+    let warn_style = Style::default().fg(Color::White).bg(BG);
+    f.render_widget(
+        Paragraph::new("SSH passwords will be stored in plain text.\nAnyone with access to your home dir can read them.")
+            .style(warn_style)
+            .wrap(Wrap { trim: false }),
+        chunks[0],
+    );
+
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "Enable encryption to protect them?",
+            Style::default().fg(FG).bg(BG),
+        )),
+        chunks[2],
+    );
+
+    let controls = Line::from(vec![
+        Span::styled("Y", Theme::success()),
+        Span::styled(" Enable encryption  ", Style::default().fg(FG4).bg(BG)),
+        Span::styled("N", Theme::primary()),
+        Span::styled("/", Style::default().fg(FG4).bg(BG)),
+        Span::styled("Enter", Theme::primary()),
+        Span::styled(" Continue  ", Style::default().fg(FG4).bg(BG)),
+        Span::styled("Esc", Theme::primary()),
+        Span::styled(" Cancel", Style::default().fg(FG4).bg(BG)),
+    ]);
+    f.render_widget(
+        Paragraph::new(controls).style(Style::default().bg(BG)),
+        chunks[3],
+    );
 }
 
 pub fn render_delete_confirm(f: &mut Frame, area: Rect, app: &App) {

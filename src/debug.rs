@@ -24,7 +24,7 @@ pub fn log(level: u8, msg: &str) {
     };
     use std::os::unix::fs::OpenOptionsExt;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
-        .mode(0o600).open("/tmp/booker-search-debug.log")
+        .mode(0o600).open("/tmp/rummage-debug.log")
     {
         let _ = writeln!(f, "[{}] {} {}", ts, prefix, msg);
     }

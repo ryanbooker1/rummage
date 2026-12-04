@@ -18,3 +18,6 @@ result-*
 
 # Local backups (not for public repo)
 backup-*/
+
+# Personal notes
+src/ryan-notes.txt
