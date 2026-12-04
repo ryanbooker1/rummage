@@ -25,8 +25,6 @@ use crossterm::{
 use ratatui::{backend::CrosstermBackend, Terminal};
 use tokio::sync::mpsc;
 
-use clap::Parser;
-
 use app::{
     App, IndexMsg, IndexProgress, InputField, MatchType, NameSearchMsg, Screen, SearchMode,
     SearchMsg, SearchTarget, StatusLevel,
@@ -46,15 +44,24 @@ fn target_covers(done: SearchTarget, want: SearchTarget) -> bool {
 use config::{credentials_path, credentials_plain_path, db_path, Config, Location};
 use crypto::CredentialStore;
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    // Restore default SIGPIPE handling so piping output to head/grep/etc. exits
-    // cleanly instead of panicking with "failed printing to stdout: Broken pipe".
+fn main() {
     #[cfg(unix)]
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL); }
 
-    // Parse CLI args first so --help / --version / bad-args exit before any I/O.
     let cli_args = cli::Cli::parse();
+
+    if let Err(e) = tokio::runtime::Builder::new_multi_thread()
+        .enable_time()
+        .build()
+        .expect("tokio runtime")
+        .block_on(async_main(cli_args))
+    {
+        eprintln!("rum: {e}");
+        std::process::exit(1);
+    }
+}
+
+async fn async_main(cli_args: cli::Cli) -> Result<()> {
 
     // Load config
     let mut config = Config::load().context("Failed to load config")?;
