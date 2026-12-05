@@ -18,7 +18,7 @@ let
         owner  = "ryanbooker1";
         repo   = "rummage";
         rev    = "main";
-        sha256 = "1cb2ncj3i7dlhbzb55d7pr6ihkygmkk05izp3f4j85z0dq2hwqzd";
+        sha256 = "0w3wsnxiigr4wc990vl8qcnbgkl3rfjgfkncsad22dsk385mrj49";
       };
     in
     pkgs.rustPlatform.buildRustPackage {
@@ -27,9 +27,9 @@ let
       inherit src;
       cargoLock.lockFile = "${src}/Cargo.lock";
       nativeBuildInputs = with pkgs; [ pkg-config ];
-      buildInputs       = with pkgs; [ openssl libssh2 zlib ];
+      buildInputs       = with pkgs; [ openssl libssh2 zlib sqlite ];
       PKG_CONFIG_PATH   = pkgs.lib.makeSearchPathOutput "dev" "lib/pkgconfig"
-        (with pkgs; [ openssl libssh2 zlib ]);
+        (with pkgs; [ openssl libssh2 zlib sqlite ]);
       postInstall = ''
         install -Dm644 man/rum.1 $out/share/man/man1/rum.1
       '';
