@@ -294,6 +294,11 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
                 } else {
                     String::new()
                 };
+                use unicode_width::UnicodeWidthStr;
+                f.set_cursor_position((
+                    input_area.x + 2 + before.width() as u16,
+                    input_area.y,
+                ));
                 Line::from(vec![
                     Span::styled("> ", Style::default().fg(FG4).bg(BG)),
                     Span::styled(before, Style::default().fg(FG).bg(BG)),
