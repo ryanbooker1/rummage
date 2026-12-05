@@ -3793,6 +3793,11 @@ fn visible_height(app: &App, terminal: &Terminal<CrosstermBackend<io::Stdout>>) 
     let chrome = 3 + results_overhead + status_h + 3; // logo + results overhead + status bar + search bar
     let extra = if app.db_progress.is_some() { 4 } else { 0 };
     let pixel_h = term_h.saturating_sub(chrome + extra);
+    // Mirror the error-panel split in render_results: errors steal rows from the bottom
+    let err_rows = if app.location_errors.is_empty() { 0 } else {
+        (app.location_errors.len() + 1).min(pixel_h / 3)
+    };
+    let pixel_h = pixel_h.saturating_sub(err_rows);
     if pixel_h == 0 { return 1; }
     // Count items that fit from the current scroll position.
     // Content results are 2 display lines; name results are 1.
