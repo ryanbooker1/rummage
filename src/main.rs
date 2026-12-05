@@ -3120,6 +3120,7 @@ async fn start_name_search(app: &mut App, config: &Config) {
     debug::log(2, &format!("start_name_search query={:?} mode={} target={}", app.query, app.search_mode.label(), app.search_target.label()));
     app.search_stopped = false;
     app.both_mode_pending_live = false;
+    app.location_errors.clear(); // clear stale errors; new errors re-added if connections still fail
     app.location_search_states.clear();
     app.index_search_progress = None;
     let (tx, rx) = mpsc::channel::<NameSearchMsg>(512);
@@ -3407,6 +3408,7 @@ async fn start_content_search(app: &mut App, config: &Config) {
     }
     app.search_rx = None;
     app.search_cancel_tx = None;
+    app.location_errors.clear(); // clear stale errors; new errors re-added if connections still fail
 
     // Remove old content results
     app.results.retain(|r| matches!(r.match_type, MatchType::Name));

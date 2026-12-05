@@ -1092,7 +1092,7 @@ fn render_location_errors(f: &mut Frame, area: Rect, app: &App) {
     let header_area = Rect::new(area.x, area.y, area.width, 1);
     f.render_widget(
         Paragraph::new(Span::styled(
-            "  ⚠ Location errors (press ^R to retry):",
+            "  ⚠ Location errors — retype query to retry, ^R to rebuild:",
             Theme::warning(),
         )),
         header_area,
