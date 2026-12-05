@@ -29,7 +29,7 @@ rusqlite = "0.31"
 fuzzy-matcher = "0.3"
 aes-gcm = "0.10"
 argon2 = "0.5"
-rand = "0.8"
+getrandom = "0.2"
 ssh2 = "0.9"
 walkdir = "2"
 serde = { version = "1", features = ["derive"] }
