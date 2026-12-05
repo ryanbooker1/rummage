@@ -96,6 +96,20 @@ pub fn highlight_content(file_path: &str, content: &str, max_lines: usize) -> Ve
 
 pub fn launch_local_file_content(path: String, tx: mpsc::Sender<FbMsg>) {
     tokio::task::spawn_blocking(move || {
+        // Guard: refuse to load files larger than 1MB into memory.
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.len() > 1024 * 1024 {
+                let _ = tx.blocking_send(FbMsg::FileContent {
+                    path,
+                    lines: vec![vec![(
+                        format!("  [file too large to preview ({:.1} MB) — open in your editor]",
+                            meta.len() as f64 / 1_048_576.0),
+                        (100, 100, 100),
+                    )]],
+                });
+                return;
+            }
+        }
         let content = match std::fs::read_to_string(&path) {
             Ok(c) => c,
             Err(_) => {

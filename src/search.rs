@@ -730,12 +730,19 @@ fn search_contents_blocking(
                     }
                 }
 
-                let content = match std::fs::read_to_string(path) {
-                    Ok(c) => c,
+                // Skip large files (> 10MB) — avoids OOM on binary/huge text files
+                if let Ok(meta) = path.metadata() {
+                    if meta.len() > 10 * 1024 * 1024 {
+                        continue;
+                    }
+                }
+                let file = match std::fs::File::open(path) {
+                    Ok(f) => f,
                     Err(_) => continue,
                 };
 
-                for (line_idx, line) in content.lines().enumerate() {
+                for (line_idx, line) in std::io::BufRead::lines(std::io::BufReader::new(file)).enumerate() {
+                    let Ok(line) = line else { break };
                     if line.contains(query) {
                         let result = SearchResult {
                             file: IndexedFile {

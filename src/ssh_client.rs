@@ -126,9 +126,11 @@ impl SshClient {
 
         let mut session = Session::new().context("Failed to create SSH session")?;
         session.set_tcp_stream(tcp);
-        session.set_timeout(30000); // 30s timeout for handshake; set to 0 after auth
+        session.set_timeout(30000); // 30s timeout for handshake
         session.handshake().with_context(|| format!("SSH handshake failed with {}", addr))?;
-        session.set_timeout(0); // no per-operation timeout — long find commands need this
+        // 2-minute per-read timeout: long enough for slow remote filesystems, short
+        // enough to avoid hanging indefinitely when the network goes down.
+        session.set_timeout(120_000);
 
         // Verify host key (TOFU — trust on first use, refuse on mismatch).
         check_host_key(&session, host, port)?;
