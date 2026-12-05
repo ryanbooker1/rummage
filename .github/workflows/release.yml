@@ -10,31 +10,26 @@ permissions:
 
 jobs:
   build-linux-x86_64:
-    name: Build static Linux binary (x86_64)
+    name: Build Linux binary (x86_64)
     runs-on: ubuntu-latest
-    container:
-      image: rust:alpine
     steps:
+      - uses: actions/checkout@v4
+
       - name: Install system dependencies
         run: |
-          apk add --no-cache \
-            musl-dev \
-            pkgconf \
-            openssl-dev \
-            openssl-libs-static \
-            libssh2-dev \
-            libssh2-static \
-            zlib-dev \
-            zlib-static \
-            git
-
-      - uses: actions/checkout@v4
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libssl-dev \
+            libssh2-1-dev \
+            zlib1g-dev
 
       - name: Build
         run: cargo build --release --bin rum
         env:
           PKG_CONFIG_ALL_STATIC: "1"
-          RUSTFLAGS: "-C target-feature=+crt-static"
+          OPENSSL_STATIC: "1"
+          LIBSSH2_STATIC: "1"
 
       - name: Rename binary
         run: cp target/release/rum rum-x86_64-linux
