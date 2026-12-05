@@ -3373,17 +3373,34 @@ fn finalize_name_search(app: &mut App, db_file: &std::path::Path) {
         .collect();
     app.results.retain(|r| matches!(r.match_type, MatchType::Name));
 
+    // Remember which result the cursor is on so we can restore it after the sort.
+    let selected_key: Option<String> = app.visible_results()
+        .get(app.selected)
+        .map(|r| format!("{}:{}", r.file.location_id, r.file.path));
+
     // Sort name results by score descending now that the search is complete.
     app.results.sort_by(|a, b| b.score.cmp(&a.score));
     // Re-append content results that arrived before name search finished.
     app.results.extend(content_results);
 
-    // Clamp selected to visible (filtered) result count.
+    // Restore cursor to the same result it was pointing to before the sort.
     app.refresh_visible_count();
     let vis_len = app.visible_count;
     if vis_len == 0 {
         app.selected = 0;
         app.result_scroll = 0;
+    } else if let Some(key) = selected_key {
+        if let Some(new_idx) = app.visible_results().iter().position(|r| {
+            format!("{}:{}", r.file.location_id, r.file.path) == key
+        }) {
+            app.selected = new_idx;
+            if app.selected < app.result_scroll {
+                app.result_scroll = app.selected;
+            }
+        } else if app.selected >= vis_len {
+            app.selected = vis_len - 1;
+            app.result_scroll = 0;
+        }
     } else if app.selected >= vis_len {
         app.selected = vis_len - 1;
         app.result_scroll = 0;
