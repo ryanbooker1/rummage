@@ -23,6 +23,7 @@ jobs:
             openssl-dev \
             openssl-libs-static \
             libssh2-dev \
+            libssh2-static \
             zlib-dev \
             zlib-static \
             git

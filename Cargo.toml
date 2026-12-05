@@ -25,7 +25,7 @@ dev-tools = []
 ratatui = "0.28"
 crossterm = "0.28"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
-rusqlite = "0.31"
+rusqlite = { version = "0.31", features = ["bundled"] }
 fuzzy-matcher = "0.3"
 aes-gcm = "0.10"
 argon2 = "0.5"
