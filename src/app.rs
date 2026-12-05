@@ -639,6 +639,44 @@ impl App {
         self.status_msg = None;
     }
 
+    /// After scroll_down or page_down, correct result_scroll so that `selected`
+    /// is actually in the viewport.  `is_two_row[i]` is true when visible item i
+    /// is a 2-row content result.  Needed because visible_height counts items from
+    /// the OLD scroll position; when content items enter the new viewport they
+    /// consume an extra row each, potentially pushing selected off the bottom.
+    pub fn ensure_scroll_shows_selected(&mut self, pixel_h: usize, is_two_row: &[bool]) {
+        let total = is_two_row.len();
+        if total == 0 || self.selected >= total { return; }
+
+        // Check whether selected is currently in view
+        let scroll = self.result_scroll.min(total);
+        let mut used = 0usize;
+        let mut end = scroll;
+        while end < total {
+            let h = if is_two_row[end] { 2 } else { 1 };
+            if used + h > pixel_h { break; }
+            used += h;
+            end += 1;
+        }
+        if self.selected < end { return; } // already visible
+
+        // Walk backwards from selected to find the topmost item that keeps
+        // selected visible at the bottom of the viewport.
+        let mut used = 0usize;
+        let mut top = self.selected + 1;
+        loop {
+            top -= 1;
+            let h = if is_two_row[top] { 2 } else { 1 };
+            if used + h > pixel_h {
+                self.result_scroll = top + 1;
+                return;
+            }
+            used += h;
+            if top == 0 { break; }
+        }
+        self.result_scroll = 0;
+    }
+
     pub fn scroll_up(&mut self, _visible_height: usize) {
         if self.selected > 0 {
             self.selected -= 1;

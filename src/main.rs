@@ -2415,18 +2415,22 @@ KeyCode::Char('s') if modifiers.contains(KeyModifiers::CONTROL) => {
             }
         }
         KeyCode::Up => {
-            let vh = visible_height(app, terminal);
+            let (vh, _) = visible_height(app, terminal);
             app.scroll_up(vh);
         }
         KeyCode::Down => {
-            let vh = visible_height(app, terminal);
-            let total = app.visible_results().len();
+            let (vh, pixel_h) = visible_height(app, terminal);
+            let is_two_row: Vec<bool> = app.visible_results().iter().map(|r| r.content_line.is_some()).collect();
+            let total = is_two_row.len();
             app.scroll_down(vh, total);
+            app.ensure_scroll_shows_selected(pixel_h, &is_two_row);
         }
         KeyCode::PageDown => {
-            let page_size = visible_height(app, terminal);
-            let total = app.visible_results().len();
+            let (page_size, pixel_h) = visible_height(app, terminal);
+            let is_two_row: Vec<bool> = app.visible_results().iter().map(|r| r.content_line.is_some()).collect();
+            let total = is_two_row.len();
             app.page_down(page_size, total);
+            app.ensure_scroll_shows_selected(pixel_h, &is_two_row);
         }
         KeyCode::Left => {
             if app.cursor_pos > 0 {
@@ -2534,7 +2538,7 @@ KeyCode::Char('s') if modifiers.contains(KeyModifiers::CONTROL) => {
             }
         }
         KeyCode::PageUp => {
-            let page_size = visible_height(app, terminal);
+            let (page_size, _) = visible_height(app, terminal);
             app.page_up(page_size);
         }
         KeyCode::Enter => {
@@ -3776,7 +3780,9 @@ fn open_ssh_file(
 /// Accounts for: logo(3) + results block overhead + status bar + search bar(3).
 /// Results block overhead: 2 borders + 1 col-header = 3; +2 when controls bar is
 /// visible (settings header row + divider row).
-fn visible_height(app: &App, terminal: &Terminal<CrosstermBackend<io::Stdout>>) -> usize {
+/// Returns (visible_item_count, raw_pixel_h).
+/// raw_pixel_h is needed by ensure_scroll_shows_selected to correct 2-row item scroll.
+fn visible_height(app: &App, terminal: &Terminal<CrosstermBackend<io::Stdout>>) -> (usize, usize) {
     let term_h = terminal.size().map(|s| s.height as usize).unwrap_or(24);
     let num_enabled_locs = app.config.locations.iter().filter(|l| l.enabled).count();
     let show_index_row = !matches!(app.search_mode, crate::app::SearchMode::Live);
@@ -3798,11 +3804,11 @@ fn visible_height(app: &App, terminal: &Terminal<CrosstermBackend<io::Stdout>>) 
         (app.location_errors.len() + 1).min(pixel_h / 3)
     };
     let pixel_h = pixel_h.saturating_sub(err_rows);
-    if pixel_h == 0 { return 1; }
+    if pixel_h == 0 { return (1, 1); }
     // Count items that fit from the current scroll position.
     // Content results are 2 display lines; name results are 1.
     let visible = app.visible_results();
-    if visible.is_empty() { return pixel_h; }
+    if visible.is_empty() { return (pixel_h, pixel_h); }
     let start = app.result_scroll.min(visible.len());
     let mut count = 0usize;
     let mut used = 0usize;
@@ -3812,6 +3818,6 @@ fn visible_height(app: &App, terminal: &Terminal<CrosstermBackend<io::Stdout>>) 
         used += h;
         count += 1;
     }
-    count.max(1)
+    (count.max(1), pixel_h)
 }
 
