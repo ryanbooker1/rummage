@@ -680,7 +680,9 @@ impl App {
             top -= 1;
             let h = if is_two_row[top] { 2 } else { 1 };
             if used + h > pixel_h {
-                self.result_scroll = top + 1;
+                // Never scroll past selected itself — if the item is too tall to fit,
+                // show it at the top of the viewport rather than hiding it entirely.
+                self.result_scroll = (top + 1).min(self.selected);
                 return;
             }
             used += h;

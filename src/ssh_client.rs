@@ -126,9 +126,11 @@ impl SshClient {
 
         let mut session = Session::new().context("Failed to create SSH session")?;
         session.set_tcp_stream(tcp);
-        session.set_timeout(30000); // 30s timeout for handshake; set to 0 after auth
+        session.set_timeout(30000); // 30s timeout for handshake
         session.handshake().with_context(|| format!("SSH handshake failed with {}", addr))?;
-        session.set_timeout(0); // no per-operation timeout — long find commands need this
+        // 2-minute per-read timeout: long enough for slow remote filesystems, short
+        // enough to avoid hanging indefinitely when the network goes down.
+        session.set_timeout(120_000);
 
         // Verify host key (TOFU — trust on first use, refuse on mismatch).
         check_host_key(&session, host, port)?;
@@ -219,18 +221,9 @@ impl SshClient {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
                 Err(e) => {
-                    // Log unexpected read errors so we know why streaming stopped early.
-                    // Only log if we received some data (skip empty-channel / EOF races).
-                    if !buf.is_empty() || e.kind() != std::io::ErrorKind::Other {
-                        use std::io::Write;
-                        use std::os::unix::fs::OpenOptionsExt;
-                        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
-                            .mode(0o600).open("/tmp/rum-ssh-exec.log") {
-                            let _ = writeln!(f, "exec_streamed '{}': read error after {} bytes buffered: {:?} ({})",
-                                command, buf.len(), e.kind(), e);
-                        }
-                    }
-                    break;
+                    return Err(anyhow::anyhow!(
+                        "SSH read error after {} bytes ({})", buf.len(), e
+                    ));
                 }
             }
         }
