@@ -617,16 +617,26 @@ fn render_search_bar(f: &mut Frame, area: Rect, app: &App) {
     let sep = Span::styled(" │ ", Style::default().fg(BG4));
     let chars: Vec<char> = app.query.chars().collect();
     let cur = app.cursor_pos.min(chars.len());
-    let before_cursor: String = chars[..cur].iter().collect();
-    let cursor_char = chars.get(cur).copied().unwrap_or(' ');
-    let after_cursor: String = if cur + 1 < chars.len() { chars[cur + 1..].iter().collect() } else { String::new() };
-    let mut search_spans = vec![
-        Span::styled(" ", dim_style),
-        Span::styled(before_cursor, Theme::input_active()),
-        Span::styled(cursor_char.to_string(), Theme::cursor()),
-        Span::styled(after_cursor, Theme::input_active()),
-        wildcard_indicator,
-    ];
+    let mut search_spans = if app.query.is_empty() {
+        f.set_cursor_position((inner.x + 1, inner.y));
+        vec![
+            Span::styled(" ", dim_style),
+            Span::styled(" ", Theme::cursor()),
+            Span::styled("Type to search…", Theme::dim()),
+        ]
+    } else {
+        let before_cursor: String = chars[..cur].iter().collect();
+        let cursor_char = chars.get(cur).copied().unwrap_or(' ');
+        let after_cursor: String = if cur + 1 < chars.len() { chars[cur + 1..].iter().collect() } else { String::new() };
+        f.set_cursor_position((inner.x + 1 + before_cursor.width() as u16, inner.y));
+        vec![
+            Span::styled(" ", dim_style),
+            Span::styled(before_cursor, Theme::input_active()),
+            Span::styled(cursor_char.to_string(), Theme::cursor()),
+            Span::styled(after_cursor, Theme::input_active()),
+            wildcard_indicator,
+        ]
+    };
     if app.controls_bar_visible {
         search_spans.extend([
             Span::styled("  ^Z ", Theme::primary()),
@@ -813,10 +823,14 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
         } else {
             // Normal cases
             let (display_msg, msg_style) = if app.query.len() < 2 {
-                let text = if index_empty {
-                    "Type to search (live mode — press ^R to build index for speed)".to_string()
+                let text = if app.query.is_empty() {
+                    if index_empty {
+                        "Start typing to search… (press ^R to build index for speed)".to_string()
+                    } else {
+                        "Start typing to search your files…".to_string()
+                    }
                 } else {
-                    "Type at least 2 characters to search...".to_string()
+                    "One more character to start searching…".to_string()
                 };
                 (text, Theme::dim())
             } else if app.name_search_active || app.content_search_active {

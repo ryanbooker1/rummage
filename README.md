@@ -4,8 +4,6 @@ A fast, fuzzy file finder with an interactive TUI and SSH support. Search local
 and remote filesystems simultaneously, open results directly in your editor, and
 browse the file tree — all from the terminal.
 
-![rummage](docs/screenshot.png)
-
 ## Features
 
 - **Fuzzy and consecutive matching** — standard fuzzy search or ordered-letter mode
@@ -19,58 +17,6 @@ browse the file tree — all from the terminal.
 - **Man page** — `man rum`
 
 ## Installation
-
-### Download binary (any Linux, x86_64)
-
-Grab the latest pre-built static binary from [Releases](https://github.com/ryanbooker1/rummage/releases/latest):
-
-```bash
-curl -L https://github.com/ryanbooker1/rummage/releases/latest/download/rum-x86_64-linux -o ~/.local/bin/rum
-chmod +x ~/.local/bin/rum
-```
-
-No dependencies required — the binary is statically linked.
-
-### NixOS (flakes)
-
-Add rummage to your flake inputs and include it in your system packages:
-
-```nix
-# flake.nix
-{
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    rummage = {
-      url = "github:ryanbooker1/rummage";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-  };
-
-  outputs = { nixpkgs, rummage, ... }: {
-    nixosConfigurations.myhostname = nixpkgs.lib.nixosSystem {
-      modules = [
-        ({ pkgs, ... }: {
-          environment.systemPackages = [
-            rummage.packages.${pkgs.system}.default
-          ];
-        })
-      ];
-    };
-  };
-}
-```
-
-Then rebuild:
-
-```bash
-sudo nixos-rebuild switch --flake .#myhostname
-```
-
-You can also run it without installing:
-
-```bash
-nix run github:ryanbooker1/rummage
-```
 
 ### NixOS (traditional configuration, no flakes)
 
@@ -98,7 +44,7 @@ let
       sha256 = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     };
 
-    cargoLock.lockFile = "${src}/Cargo.lock";
+    cargoLock.lockFile = ./Cargo.lock;
 
     nativeBuildInputs = with pkgs; [ pkg-config ];
     buildInputs       = with pkgs; [ openssl libssh2 zlib ];
@@ -132,104 +78,22 @@ Install [Nix](https://install.determinate.systems) on any distro, then:
 nix profile install github:ryanbooker1/rummage
 ```
 
-### Arch Linux / Manjaro / Omarchy
+### Arch / Manjaro / Omarchy / Ubuntu (via Cargo)
 
-Install Rust and dependencies:
-
-```bash
-sudo pacman -S rust pkg-config openssl libssh2 zlib
-```
-
-If this is the first time installing `rust` on a system that hasn't been fully
-updated recently, `llvm-libs` can be left out of sync (pacman won't always
-force the matching upgrade), and `rustc` fails with something like:
-
-```
-error while loading shared libraries: libLLVM.so.XX.Y: cannot open shared object file: No such file or directory
-```
-
-Fix this by updating first — `omarchy update` on Omarchy, or
-`sudo pacman -Syu` on plain Arch/Manjaro — then reinstalling `rust`:
+Install system dependencies first:
 
 ```bash
-sudo pacman -S rust
+# Arch / Manjaro / Omarchy
+sudo pacman -S pkg-config openssl libssh2
+
+# Ubuntu / Debian
+sudo apt install pkg-config libssl-dev libssh2-1-dev
 ```
 
-Install via Cargo:
+Then install:
 
 ```bash
 cargo install --git https://github.com/ryanbooker1/rummage --bin rum
-```
-
-Cargo installs binaries to `~/.cargo/bin`. If that directory isn't already on
-your `PATH`, add it (e.g. in `~/.bashrc` or `~/.zshrc`):
-
-```bash
-export PATH="$HOME/.cargo/bin:$PATH"
-```
-
-### Ubuntu / Debian
-
-Install dependencies:
-
-```bash
-sudo apt install pkg-config libssl-dev libssh2-1-dev zlib1g-dev
-```
-
-Install via Cargo:
-
-```bash
-cargo install --git https://github.com/ryanbooker1/rummage --bin rum
-```
-
-### Fedora / RHEL / CentOS / Rocky Linux
-
-Install dependencies:
-
-```bash
-sudo dnf install pkg-config openssl-devel libssh2-devel zlib-devel
-```
-
-Install via Cargo:
-
-```bash
-cargo install --git https://github.com/ryanbooker1/rummage --bin rum
-```
-
-### openSUSE
-
-Install dependencies:
-
-```bash
-sudo zypper install pkg-config libopenssl-devel libssh2-devel zlib-devel
-```
-
-Install via Cargo:
-
-```bash
-cargo install --git https://github.com/ryanbooker1/rummage --bin rum
-```
-
-### Alpine Linux
-
-Install dependencies:
-
-```bash
-sudo apk add pkgconf openssl-dev libssh2-dev zlib-dev musl-dev
-```
-
-Install via Cargo:
-
-```bash
-cargo install --git https://github.com/ryanbooker1/rummage --bin rum
-```
-
-### Installing Rust / Cargo
-
-If you don't have Cargo installed, get it via [rustup](https://rustup.rs):
-
-```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
 ## Usage
@@ -315,7 +179,7 @@ SSH host keys are verified using trust-on-first-use (TOFU) and stored in
 
 ## Building from source
 
-Requires Rust and the system libraries listed in the installation section above.
+Requires Rust and the system libraries listed in the Cargo install section above.
 
 ```bash
 git clone https://github.com/ryanbooker1/rummage
@@ -328,7 +192,7 @@ nix develop --command cargo build --release
 cargo build --release
 ```
 
-The binary is at `target/release/rum`. Copy it to anywhere on your `$PATH`.
+The binary is at `target/release/bs`. Copy it to anywhere on your `$PATH`.
 
 ## License
 
