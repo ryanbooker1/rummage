@@ -891,7 +891,14 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
         used_px += h;
         end += 1;
     }
-    let _visible_height = end - scroll; // item count currently visible (used by caller via visible_height())
+    // When a scroll just moved into a lighter (1-row) section, clip the viewport
+    // at selected+1 for this one frame so the cursor lands at the visual bottom.
+    // Without this, the extra free row would show an item below the cursor
+    // (structural: sum of 2-row items above plus 1-row selected never fills pixel_h exactly).
+    if app.clip_at_selected.get() && app.selected >= scroll && app.selected + 1 < end {
+        end = app.selected + 1;
+    }
+    app.clip_at_selected.set(false);
 
     let preview_width = max_path_width.saturating_sub(2); // "│ "
 

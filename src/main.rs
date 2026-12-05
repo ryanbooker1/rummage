@@ -2424,16 +2424,24 @@ KeyCode::Char('s') if modifiers.contains(KeyModifiers::CONTROL) => {
             let pixel_h = {let r = app.last_render_pixel_h.get(); if r > 0 { r } else { est_pixel_h }};
             let is_two_row: Vec<bool> = app.visible_results().iter().map(|r| r.content_line.is_some()).collect();
             let total = is_two_row.len();
+            let old_rs = app.result_scroll;
             app.scroll_down(vh, total);
             app.ensure_scroll_shows_selected(pixel_h, &is_two_row);
+            if app.result_scroll != old_rs {
+                app.clip_at_selected.set(true);
+            }
         }
         KeyCode::PageDown => {
             let (page_size, est_pixel_h) = visible_height(app, terminal);
             let pixel_h = {let r = app.last_render_pixel_h.get(); if r > 0 { r } else { est_pixel_h }};
             let is_two_row: Vec<bool> = app.visible_results().iter().map(|r| r.content_line.is_some()).collect();
             let total = is_two_row.len();
+            let old_rs = app.result_scroll;
             app.page_down(page_size, total);
             app.ensure_scroll_shows_selected(pixel_h, &is_two_row);
+            if app.result_scroll != old_rs {
+                app.clip_at_selected.set(true);
+            }
         }
         KeyCode::Left => {
             if app.cursor_pos > 0 {

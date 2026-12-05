@@ -461,6 +461,11 @@ pub struct App {
     /// Set via interior mutability during render (render takes &App).
     /// Used by scroll logic to avoid pixel_h estimation errors.
     pub last_render_pixel_h: Cell<usize>,
+    /// When true, the render clips the visible range at selected+1 for one frame.
+    /// Set by scroll_down handlers when transitioning from dense (2-row) to sparse
+    /// (1-row) items, where the viewport would otherwise show an extra item below
+    /// the cursor (structural impossibility with item-based scroll math).
+    pub clip_at_selected: Cell<bool>,
 }
 
 impl App {
@@ -563,6 +568,7 @@ impl App {
             index_load_done_rx: None,
             ssh_plain_warn: false,
             last_render_pixel_h: Cell::new(0),
+            clip_at_selected: Cell::new(false),
         }
     }
 
