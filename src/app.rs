@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
@@ -456,6 +457,15 @@ pub struct App {
     pub index_load_done_rx: Option<tokio::sync::oneshot::Receiver<()>>,
     /// True while the "plain-text credentials" warning popup is showing in the location form.
     pub ssh_plain_warn: bool,
+    /// Actual pixel_h used by the last render of the results list.
+    /// Set via interior mutability during render (render takes &App).
+    /// Used by scroll logic to avoid pixel_h estimation errors.
+    pub last_render_pixel_h: Cell<usize>,
+    /// When true, the render clips the visible range at selected+1 for one frame.
+    /// Set by scroll_down handlers when transitioning from dense (2-row) to sparse
+    /// (1-row) items, where the viewport would otherwise show an extra item below
+    /// the cursor (structural impossibility with item-based scroll math).
+    pub clip_at_selected: Cell<bool>,
 }
 
 impl App {
@@ -557,6 +567,8 @@ impl App {
             search_pending: false,
             index_load_done_rx: None,
             ssh_plain_warn: false,
+            last_render_pixel_h: Cell::new(0),
+            clip_at_selected: Cell::new(false),
         }
     }
 
@@ -637,6 +649,44 @@ impl App {
 
     pub fn clear_status(&mut self) {
         self.status_msg = None;
+    }
+
+    /// After scroll_down or page_down, correct result_scroll so that `selected`
+    /// is actually in the viewport.  `is_two_row[i]` is true when visible item i
+    /// is a 2-row content result.  Needed because visible_height counts items from
+    /// the OLD scroll position; when content items enter the new viewport they
+    /// consume an extra row each, potentially pushing selected off the bottom.
+    pub fn ensure_scroll_shows_selected(&mut self, pixel_h: usize, is_two_row: &[bool]) {
+        let total = is_two_row.len();
+        if total == 0 || self.selected >= total { return; }
+
+        // Check whether selected is currently in view
+        let scroll = self.result_scroll.min(total);
+        let mut used = 0usize;
+        let mut end = scroll;
+        while end < total {
+            let h = if is_two_row[end] { 2 } else { 1 };
+            if used + h > pixel_h { break; }
+            used += h;
+            end += 1;
+        }
+        if self.selected < end { return; } // already visible
+
+        // Walk backwards from selected to find the topmost item that keeps
+        // selected visible at the bottom of the viewport.
+        let mut used = 0usize;
+        let mut top = self.selected + 1;
+        loop {
+            top -= 1;
+            let h = if is_two_row[top] { 2 } else { 1 };
+            if used + h > pixel_h {
+                self.result_scroll = top + 1;
+                return;
+            }
+            used += h;
+            if top == 0 { break; }
+        }
+        self.result_scroll = 0;
     }
 
     pub fn scroll_up(&mut self, _visible_height: usize) {

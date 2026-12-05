@@ -384,10 +384,9 @@ async fn run_app(
                                 }
                             }
                             app.seen_result_keys.insert(key);
-                            // Insert in descending-score order so the list stays sorted
-                            // throughout the search and the final sort is a no-op.
-                            let pos = app.results.partition_point(|x| x.score >= r.score);
-                            app.results.insert(pos, r);
+                            // Append to the end — sorting happens at finalize so the
+                            // viewport never jumps while the user is scrolling.
+                            app.results.push(r);
                         }
                     }
                     app.refresh_visible_count();
@@ -1263,7 +1262,7 @@ async fn run_app(
 
             // If a help topic was requested, open it in the configured editor
             if let Some(content) = app.pending_help_content.take() {
-                let tmp_path = std::env::temp_dir().join("booker-help.txt");
+                let tmp_path = std::env::temp_dir().join("rummage-help.txt");
                 if std::fs::write(&tmp_path, &content).is_ok() {
                     let editor = config.settings.editor.clone();
                     disable_raw_mode()?;
@@ -2416,18 +2415,33 @@ KeyCode::Char('s') if modifiers.contains(KeyModifiers::CONTROL) => {
             }
         }
         KeyCode::Up => {
-            let vh = visible_height(app, terminal);
+            let (vh, _) = visible_height(app, terminal);
             app.scroll_up(vh);
         }
         KeyCode::Down => {
-            let vh = visible_height(app, terminal);
-            let total = app.visible_results().len();
+            let (vh, est_pixel_h) = visible_height(app, terminal);
+            // Use the render's actual pixel_h (ground truth) if available; fall back to estimate.
+            let pixel_h = {let r = app.last_render_pixel_h.get(); if r > 0 { r } else { est_pixel_h }};
+            let is_two_row: Vec<bool> = app.visible_results().iter().map(|r| r.content_line.is_some()).collect();
+            let total = is_two_row.len();
+            let old_rs = app.result_scroll;
             app.scroll_down(vh, total);
+            app.ensure_scroll_shows_selected(pixel_h, &is_two_row);
+            if app.result_scroll != old_rs {
+                app.clip_at_selected.set(true);
+            }
         }
         KeyCode::PageDown => {
-            let page_size = visible_height(app, terminal);
-            let total = app.visible_results().len();
+            let (page_size, est_pixel_h) = visible_height(app, terminal);
+            let pixel_h = {let r = app.last_render_pixel_h.get(); if r > 0 { r } else { est_pixel_h }};
+            let is_two_row: Vec<bool> = app.visible_results().iter().map(|r| r.content_line.is_some()).collect();
+            let total = is_two_row.len();
+            let old_rs = app.result_scroll;
             app.page_down(page_size, total);
+            app.ensure_scroll_shows_selected(pixel_h, &is_two_row);
+            if app.result_scroll != old_rs {
+                app.clip_at_selected.set(true);
+            }
         }
         KeyCode::Left => {
             if app.cursor_pos > 0 {
@@ -2535,7 +2549,7 @@ KeyCode::Char('s') if modifiers.contains(KeyModifiers::CONTROL) => {
             }
         }
         KeyCode::PageUp => {
-            let page_size = visible_height(app, terminal);
+            let (page_size, _) = visible_height(app, terminal);
             app.page_up(page_size);
         }
         KeyCode::Enter => {
@@ -3121,6 +3135,7 @@ async fn start_name_search(app: &mut App, config: &Config) {
     debug::log(2, &format!("start_name_search query={:?} mode={} target={}", app.query, app.search_mode.label(), app.search_target.label()));
     app.search_stopped = false;
     app.both_mode_pending_live = false;
+    app.location_errors.clear(); // clear stale errors; new errors re-added if connections still fail
     app.location_search_states.clear();
     app.index_search_progress = None;
     let (tx, rx) = mpsc::channel::<NameSearchMsg>(512);
@@ -3358,7 +3373,8 @@ fn finalize_name_search(app: &mut App, db_file: &std::path::Path) {
         .collect();
     app.results.retain(|r| matches!(r.match_type, MatchType::Name));
 
-    // Results are already sorted by score (maintained via binary insertion during search).
+    // Sort name results by score descending now that the search is complete.
+    app.results.sort_by(|a, b| b.score.cmp(&a.score));
     // Re-append content results that arrived before name search finished.
     app.results.extend(content_results);
 
@@ -3407,6 +3423,7 @@ async fn start_content_search(app: &mut App, config: &Config) {
     }
     app.search_rx = None;
     app.search_cancel_tx = None;
+    app.location_errors.clear(); // clear stale errors; new errors re-added if connections still fail
 
     // Remove old content results
     app.results.retain(|r| matches!(r.match_type, MatchType::Name));
@@ -3774,28 +3791,42 @@ fn open_ssh_file(
 /// Accounts for: logo(3) + results block overhead + status bar + search bar(3).
 /// Results block overhead: 2 borders + 1 col-header = 3; +2 when controls bar is
 /// visible (settings header row + divider row).
-fn visible_height(app: &App, terminal: &Terminal<CrosstermBackend<io::Stdout>>) -> usize {
-    let term_h = terminal.size().map(|s| s.height as usize).unwrap_or(24);
-    let num_enabled_locs = app.config.locations.iter().filter(|l| l.enabled).count();
-    let show_index_row = !matches!(app.search_mode, crate::app::SearchMode::Live);
-    let show_live_rows = !matches!(app.search_mode, crate::app::SearchMode::Index);
-    let status_h = if !app.status_bar_visible {
-        0
-    } else if app.status_bar_expanded && num_enabled_locs > 0 && show_live_rows {
-        2 + (show_index_row as usize) + num_enabled_locs
-    } else {
-        2 + (show_index_row as usize) + (show_live_rows as usize)
+/// Returns (visible_item_count, raw_pixel_h).
+/// raw_pixel_h is needed by ensure_scroll_shows_selected to correct 2-row item scroll.
+fn visible_height(app: &App, terminal: &Terminal<CrosstermBackend<io::Stdout>>) -> (usize, usize) {
+    // Use the actual pixel_h recorded by the last render when available (ground truth).
+    // Fall back to estimating from terminal size only before the first render.
+    let pixel_h = {
+        let rendered = app.last_render_pixel_h.get();
+        if rendered > 0 {
+            rendered
+        } else {
+            let term_h = terminal.size().map(|s| s.height as usize).unwrap_or(24);
+            let num_enabled_locs = app.config.locations.iter().filter(|l| l.enabled).count();
+            let show_index_row = !matches!(app.search_mode, crate::app::SearchMode::Live);
+            let show_live_rows = !matches!(app.search_mode, crate::app::SearchMode::Index);
+            let status_h = if !app.status_bar_visible {
+                0
+            } else if app.status_bar_expanded && num_enabled_locs > 0 && show_live_rows {
+                2 + (show_index_row as usize) + num_enabled_locs
+            } else {
+                2 + (show_index_row as usize) + (show_live_rows as usize)
+            };
+            let results_overhead = 3 + if app.controls_bar_visible { 2 } else { 0 };
+            let chrome = 3 + results_overhead + status_h + 3;
+            let extra = if app.db_progress.is_some() { 4 } else { 0 };
+            let ph = term_h.saturating_sub(chrome + extra);
+            let err_rows = if app.location_errors.is_empty() { 0 } else {
+                (app.location_errors.len() + 1).min(ph / 3)
+            };
+            ph.saturating_sub(err_rows)
+        }
     };
-    // results overhead: 2 (block borders) + 1 (col header) + 2 when controls bar shown
-    let results_overhead = 3 + if app.controls_bar_visible { 2 } else { 0 };
-    let chrome = 3 + results_overhead + status_h + 3; // logo + results overhead + status bar + search bar
-    let extra = if app.db_progress.is_some() { 4 } else { 0 };
-    let pixel_h = term_h.saturating_sub(chrome + extra);
-    if pixel_h == 0 { return 1; }
+    if pixel_h == 0 { return (1, 1); }
     // Count items that fit from the current scroll position.
     // Content results are 2 display lines; name results are 1.
     let visible = app.visible_results();
-    if visible.is_empty() { return pixel_h; }
+    if visible.is_empty() { return (pixel_h, pixel_h); }
     let start = app.result_scroll.min(visible.len());
     let mut count = 0usize;
     let mut used = 0usize;
@@ -3805,6 +3836,6 @@ fn visible_height(app: &App, terminal: &Terminal<CrosstermBackend<io::Stdout>>) 
         used += h;
         count += 1;
     }
-    count.max(1)
+    (count.max(1), pixel_h)
 }
 
