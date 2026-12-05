@@ -18,7 +18,7 @@ let
         owner  = "ryanbooker1";
         repo   = "rummage";
         rev    = "main";
-        sha256 = "0rj1i0x4vvms8vvv7k0nh8dil223y1bydsrsclxxfk43g9wr12v4";
+        sha256 = "0d2d355733vvhvqba1psglm4s40m2mz6nwkvb4r8vhvifxjc7n6a";
       };
     in
     pkgs.rustPlatform.buildRustPackage {
