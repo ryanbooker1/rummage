@@ -274,13 +274,15 @@ fn render_status_bar(f: &mut Frame, area: Rect, app: &App) {
         && !app.both_mode_pending_live;
     let show_expanded_locs = !matches!(app.search_mode, crate::app::SearchMode::Index);
 
-    // Calculate max location name width up front so the index row can align with it.
+    // Leave room for scan counts and the index progress bar.
     let max_name_w = app.config.locations.iter()
         .filter(|l| l.enabled)
-        .map(|l| l.name.chars().count())
+        .map(|l| l.name.width())
         .max()
         .unwrap_or(8)
-        .max("Index".len()); // ensure "Index" fits without truncation
+        .max("Index".len())
+        .min(24)
+        .min((inner.width as usize / 4).max("Index".len()));
 
     // ── Index progress bar row ────────────────────────────────────────────────
     let mut next_row: u16 = 0;
@@ -346,7 +348,7 @@ fn render_status_bar(f: &mut Frame, area: Rect, app: &App) {
                 Theme::dim()
             };
 
-            let name_padded = format!("{:<width$}", loc.name, width = max_name_w);
+            let name_padded = fit_location_label(&loc.name, max_name_w);
 
             // Left: icon + name + counts
             let left = if loc_excluded {
