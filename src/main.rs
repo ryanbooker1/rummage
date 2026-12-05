@@ -2419,29 +2419,18 @@ KeyCode::Char('s') if modifiers.contains(KeyModifiers::CONTROL) => {
             app.scroll_up(vh);
         }
         KeyCode::Down => {
-            let (vh, est_pixel_h) = visible_height(app, terminal);
-            // Use the render's actual pixel_h (ground truth) if available; fall back to estimate.
+            let (_, est_pixel_h) = visible_height(app, terminal);
             let pixel_h = {let r = app.last_render_pixel_h.get(); if r > 0 { r } else { est_pixel_h }};
             let is_two_row: Vec<bool> = app.visible_results().iter().map(|r| r.content_line.is_some()).collect();
-            let total = is_two_row.len();
-            let old_rs = app.result_scroll;
-            app.scroll_down(vh, total);
-            app.ensure_scroll_shows_selected(pixel_h, &is_two_row);
-            if app.result_scroll != old_rs {
-                app.clip_at_selected.set(true);
-            }
+            app.scroll_down_pixel(pixel_h, &is_two_row);
         }
         KeyCode::PageDown => {
             let (page_size, est_pixel_h) = visible_height(app, terminal);
             let pixel_h = {let r = app.last_render_pixel_h.get(); if r > 0 { r } else { est_pixel_h }};
             let is_two_row: Vec<bool> = app.visible_results().iter().map(|r| r.content_line.is_some()).collect();
             let total = is_two_row.len();
-            let old_rs = app.result_scroll;
             app.page_down(page_size, total);
             app.ensure_scroll_shows_selected(pixel_h, &is_two_row);
-            if app.result_scroll != old_rs {
-                app.clip_at_selected.set(true);
-            }
         }
         KeyCode::Left => {
             if app.cursor_pos > 0 {
@@ -3842,15 +3831,18 @@ fn visible_height(app: &App, terminal: &Terminal<CrosstermBackend<io::Stdout>>) 
     if pixel_h == 0 { return (1, 1); }
     // Count items that fit from the current scroll position.
     // Content results are 2 display lines; name results are 1.
+    // When result_scroll_partial is true, the first item shows only 1 row.
     let visible = app.visible_results();
     if visible.is_empty() { return (pixel_h, pixel_h); }
     let start = app.result_scroll.min(visible.len());
+    let partial = app.result_scroll_partial.get();
     let mut count = 0usize;
     let mut used = 0usize;
-    for r in visible.iter().skip(start) {
+    for (i, r) in visible.iter().skip(start).enumerate() {
         let h = if r.content_line.is_some() { 2 } else { 1 };
-        if used + h > pixel_h { break; }
-        used += h;
+        let effective_h = if i == 0 && partial { 1 } else { h };
+        if used + effective_h > pixel_h { break; }
+        used += effective_h;
         count += 1;
     }
     (count.max(1), pixel_h)
