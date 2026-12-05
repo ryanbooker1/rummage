@@ -883,24 +883,19 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
     app.last_render_pixel_h.set(pixel_h);
     let total = visible.len();
     let scroll = app.result_scroll.min(total.saturating_sub(1));
+    let scroll_partial = app.result_scroll_partial.get();
 
-    // Accumulate item heights (content=2 lines, name=1) to find the visible end index.
+    // Accumulate item heights to find the visible end index.
+    // When scroll_partial is true the first item shows only 1 row (its second row).
     let mut end = scroll;
     let mut used_px = 0usize;
     while end < total {
         let h = if visible[end].content_line.is_some() { 2 } else { 1 };
-        if used_px + h > pixel_h { break; }
-        used_px += h;
+        let effective_h = if end == scroll && scroll_partial { 1 } else { h };
+        if used_px + effective_h > pixel_h { break; }
+        used_px += effective_h;
         end += 1;
     }
-    // When a scroll just moved into a lighter (1-row) section, clip the viewport
-    // at selected+1 for this one frame so the cursor lands at the visual bottom.
-    // Without this, the extra free row would show an item below the cursor
-    // (structural: sum of 2-row items above plus 1-row selected never fills pixel_h exactly).
-    if app.clip_at_selected.get() && app.selected >= scroll && app.selected + 1 < end {
-        end = app.selected + 1;
-    }
-    app.clip_at_selected.set(false);
 
     let preview_width = max_path_width.saturating_sub(2); // "│ "
 
@@ -986,7 +981,13 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
                 if preview_w > 0 {
                     l2.extend(content_preview_spans(content, &app.query, preview_w, is_selected));
                 }
-                ListItem::new(vec![line1, Line::from(l2)])
+                // When partial=true and this is the first visible item, show only
+                // the content row (row 2), giving 1-pixel-row viewport advance.
+                if i == 0 && scroll_partial {
+                    ListItem::new(Line::from(l2))
+                } else {
+                    ListItem::new(vec![line1, Line::from(l2)])
+                }
             } else {
                 ListItem::new(line1)
             }
@@ -1011,7 +1012,8 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
     // When content search is off every item is 1 line, so skip the O(n) sum.
     let (total_px, scroll_px) = if app.content_search {
         let t: usize = visible.iter().map(|r| if r.content_line.is_some() { 2 } else { 1 }).sum();
-        let s: usize = visible.iter().take(scroll).map(|r| if r.content_line.is_some() { 2 } else { 1 }).sum();
+        let s: usize = visible.iter().take(scroll).map(|r| if r.content_line.is_some() { 2usize } else { 1 }).sum::<usize>()
+            + usize::from(scroll_partial);
         (t, s)
     } else {
         (total, scroll)

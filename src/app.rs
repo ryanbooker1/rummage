@@ -461,11 +461,10 @@ pub struct App {
     /// Set via interior mutability during render (render takes &App).
     /// Used by scroll logic to avoid pixel_h estimation errors.
     pub last_render_pixel_h: Cell<usize>,
-    /// When true, the render clips the visible range at selected+1 for one frame.
-    /// Set by scroll_down handlers when transitioning from dense (2-row) to sparse
-    /// (1-row) items, where the viewport would otherwise show an extra item below
-    /// the cursor (structural impossibility with item-based scroll math).
-    pub clip_at_selected: Cell<bool>,
+    /// When true, the item at result_scroll shows only its second row (1px instead of 2px).
+    /// This allows the viewport to advance by exactly 1 pixel row when a 2-row item is at
+    /// the top, eliminating cursor-backward-retreat during 2-row→1-row transitions.
+    pub result_scroll_partial: Cell<bool>,
 }
 
 impl App {
@@ -568,7 +567,7 @@ impl App {
             index_load_done_rx: None,
             ssh_plain_warn: false,
             last_render_pixel_h: Cell::new(0),
-            clip_at_selected: Cell::new(false),
+            result_scroll_partial: Cell::new(false),
         }
     }
 
@@ -653,21 +652,22 @@ impl App {
 
     /// After scroll_down or page_down, correct result_scroll so that `selected`
     /// is actually in the viewport.  `is_two_row[i]` is true when visible item i
-    /// is a 2-row content result.  Needed because visible_height counts items from
-    /// the OLD scroll position; when content items enter the new viewport they
-    /// consume an extra row each, potentially pushing selected off the bottom.
+    /// is a 2-row content result.  Also sets result_scroll_partial when a 2-row
+    /// item at the top of the viewport should show only its second row.
     pub fn ensure_scroll_shows_selected(&mut self, pixel_h: usize, is_two_row: &[bool]) {
         let total = is_two_row.len();
         if total == 0 || self.selected >= total { return; }
 
-        // Check whether selected is currently in view
+        // Check whether selected is currently in view (accounting for partial).
         let scroll = self.result_scroll.min(total);
+        let partial = self.result_scroll_partial.get();
         let mut used = 0usize;
         let mut end = scroll;
         while end < total {
             let h = if is_two_row[end] { 2 } else { 1 };
-            if used + h > pixel_h { break; }
-            used += h;
+            let effective_h = if end == scroll && partial { 1 } else { h };
+            if used + effective_h > pixel_h { break; }
+            used += effective_h;
             end += 1;
         }
         if self.selected < end { return; } // already visible
@@ -680,15 +680,22 @@ impl App {
             top -= 1;
             let h = if is_two_row[top] { 2 } else { 1 };
             if used + h > pixel_h {
-                // Never scroll past selected itself — if the item is too tall to fit,
-                // show it at the top of the viewport rather than hiding it entirely.
+                // Can a partial 2-row item at top fit exactly 1 row?
+                if h == 2 && pixel_h > 0 && used == pixel_h - 1 {
+                    self.result_scroll = top;
+                    self.result_scroll_partial.set(true);
+                    return;
+                }
+                // Never scroll past selected itself.
                 self.result_scroll = (top + 1).min(self.selected);
+                self.result_scroll_partial.set(false);
                 return;
             }
             used += h;
             if top == 0 { break; }
         }
         self.result_scroll = 0;
+        self.result_scroll_partial.set(false);
     }
 
     pub fn scroll_up(&mut self, _visible_height: usize) {
@@ -697,18 +704,44 @@ impl App {
             // Only scroll viewport up when cursor hits the top edge
             if self.selected < self.result_scroll {
                 self.result_scroll = self.selected;
+                self.result_scroll_partial.set(false);
             }
         }
     }
 
-    pub fn scroll_down(&mut self, visible_height: usize, total_results: usize) {
-        if total_results > 0 && self.selected < total_results - 1 {
-            self.selected += 1;
-            // Scroll viewport down when cursor hits the bottom edge
-            if self.selected >= self.result_scroll + visible_height {
-                self.result_scroll = self.selected + 1 - visible_height;
+    /// Pixel-aware scroll down: advances selected and shifts the viewport using
+    /// partial-row rendering for 2-row items, ensuring the cursor never retreats.
+    pub fn scroll_down_pixel(&mut self, pixel_h: usize, is_two_row: &[bool]) {
+        let total = is_two_row.len();
+        if total == 0 || self.selected >= total - 1 { return; }
+
+        self.selected += 1;
+
+        let mut rs = self.result_scroll;
+        let mut partial = self.result_scroll_partial.get();
+
+        loop {
+            // Compute effective pixel sum from rs to selected.
+            let mut eff_sum = 0usize;
+            for (i, idx) in (rs..=self.selected).enumerate() {
+                if idx >= total { break; }
+                let h = if is_two_row[idx] { 2 } else { 1 };
+                eff_sum += if i == 0 && partial { 1 } else { h };
+            }
+            if eff_sum <= pixel_h { break; }
+
+            // Need to shift viewport by 1 pixel row.
+            let h_rs = if rs < total && is_two_row[rs] { 2 } else { 1 };
+            if !partial && h_rs == 2 {
+                partial = true; // show only 2nd row of top item
+            } else {
+                rs += 1;
+                partial = false; // top item fully scrolled off
             }
         }
+
+        self.result_scroll = rs;
+        self.result_scroll_partial.set(partial);
     }
 
     pub fn config_scroll_up(&mut self) {
@@ -727,6 +760,7 @@ impl App {
     pub fn reset_search(&mut self) {
         self.selected = 0;
         self.result_scroll = 0;
+        self.result_scroll_partial.set(false);
         self.refresh_visible_count();
     }
 
@@ -739,6 +773,7 @@ impl App {
             if self.selected >= self.result_scroll + page_size {
                 self.result_scroll = self.selected + 1 - page_size;
             }
+            self.result_scroll_partial.set(false); // ensure_scroll_shows_selected may set it
         }
     }
 
@@ -749,6 +784,7 @@ impl App {
         if self.selected < self.result_scroll {
             self.result_scroll = self.selected;
         }
+        self.result_scroll_partial.set(false);
     }
 
 }
