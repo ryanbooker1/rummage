@@ -876,6 +876,9 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
     let list_area = results_area;
 
     let pixel_h = list_area.height as usize;
+    // Record the actual render pixel_h so scroll logic can use the ground truth
+    // instead of re-estimating from terminal size (which can be off by 1).
+    app.last_render_pixel_h.set(pixel_h);
     let total = visible.len();
     let scroll = app.result_scroll.min(total.saturating_sub(1));
 

@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
@@ -456,6 +457,10 @@ pub struct App {
     pub index_load_done_rx: Option<tokio::sync::oneshot::Receiver<()>>,
     /// True while the "plain-text credentials" warning popup is showing in the location form.
     pub ssh_plain_warn: bool,
+    /// Actual pixel_h used by the last render of the results list.
+    /// Set via interior mutability during render (render takes &App).
+    /// Used by scroll logic to avoid pixel_h estimation errors.
+    pub last_render_pixel_h: Cell<usize>,
 }
 
 impl App {
@@ -557,6 +562,7 @@ impl App {
             search_pending: false,
             index_load_done_rx: None,
             ssh_plain_warn: false,
+            last_render_pixel_h: Cell::new(0),
         }
     }
 
