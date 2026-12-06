@@ -17,8 +17,8 @@ let
       src = pkgs.fetchFromGitHub {
         owner  = "ryanbooker1";
         repo   = "rummage";
-        rev    = "dcd2214fc0f3a9da59958b5201e2ad8250668d50";
-        hash   = "sha256-Y9sLxk1tIvJJE1fxJOozrXmkR30MMyvAeOZxzujc1W4=";
+        rev    = "1c014a5b93d7148e32d3a3617f9b40dd0d3f3200";
+        hash   = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
       };
     in
     pkgs.rustPlatform.buildRustPackage {
