@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use crate::app::{App, InputField, Screen, StatusLevel};
-use crate::ui::theme::{Theme, BG, FG, FG4, AQUA, YELLOW, GREEN, RED};
+use crate::ui::theme::{Theme, BG, BG4, FG, FG4, AQUA, YELLOW, GREEN, RED};
 
 pub fn render(f: &mut Frame, app: &App) {
     let area = f.area();
@@ -193,7 +193,7 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
 
     let modal_width = 60u16.min(area.width.saturating_sub(4));
     let field_count = if app.form.is_ssh { 8 } else { 4 };
-    let modal_height = (field_count as u16 * 3 + 5).min(area.height.saturating_sub(4));
+    let modal_height = (field_count as u16 * 3 + 6).min(area.height.saturating_sub(4));
     let x = (area.width.saturating_sub(modal_width)) / 2;
     let y = (area.height.saturating_sub(modal_height)) / 2;
 
@@ -214,11 +214,12 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
 
     let num_fields = fields_to_show.len();
 
-    // Build row constraints: each field = 2 rows (label + input), buttons row, footer
+    // Build row constraints: each field = 2 rows (label + input), divider, buttons row, footer
     let mut constraints: Vec<Constraint> = fields_to_show
         .iter()
         .map(|_| Constraint::Length(2))
         .collect();
+    constraints.push(Constraint::Length(1)); // divider
     constraints.push(Constraint::Length(1)); // Save + Cancel on one row
     constraints.push(Constraint::Min(1));    // footer
 
@@ -349,6 +350,13 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
         );
     }
 
+    // Divider
+    let divider_text = "─".repeat(inner.width as usize);
+    f.render_widget(
+        Paragraph::new(Span::styled(divider_text, Style::default().fg(BG4).bg(BG))),
+        chunks[num_fields],
+    );
+
     // Save + Cancel on one row, side by side
     let save_focused = app.form.is_on_save();
     let cancel_focused = app.form.is_on_cancel();
@@ -371,10 +379,10 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
             },
         ),
     ]);
-    f.render_widget(Paragraph::new(btn_row).style(Style::default().bg(BG)), chunks[num_fields]);
+    f.render_widget(Paragraph::new(btn_row).style(Style::default().bg(BG)), chunks[num_fields + 1]);
 
     // Footer
-    let footer_area = chunks[num_fields + 1];
+    let footer_area = chunks[num_fields + 2];
     let gray = Style::default().fg(FG4).bg(BG);
     let mut footer_spans = vec![
         Span::styled("↑↓", Theme::primary()),
