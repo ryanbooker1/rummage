@@ -3432,8 +3432,14 @@ async fn start_content_search(app: &mut App, config: &Config) {
     app.search_cancel_tx = None;
     app.location_errors.clear(); // clear stale errors; new errors re-added if connections still fail
 
-    // Remove old content results
+    // Remove old content results and rebuild seen_result_keys so new results
+    // for the same files aren't silently deduplicated.
     app.results.retain(|r| matches!(r.match_type, MatchType::Name));
+    app.seen_result_keys.clear();
+    app.live_confirmed_keys.clear();
+    for r in &app.results {
+        app.seen_result_keys.insert(format!("{}:{}", r.file.location_id, r.file.path));
+    }
 
     let (result_tx, result_rx) = mpsc::channel::<SearchMsg>(256);
     let (cancel_tx, cancel_rx) = mpsc::channel::<()>(1);
