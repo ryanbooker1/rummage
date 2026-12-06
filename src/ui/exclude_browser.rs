@@ -79,7 +79,7 @@ fn render_footer(f: &mut Frame, area: Rect, _eb: &ExcludeBrowser) {
         Span::styled(" │ ", sep),
         Span::styled("Del", key), Span::styled(" Remove (left)", dim),
         Span::styled(" │ ", sep),
-        Span::styled("Esc", key), Span::styled(" Save & Close", dim),
+        Span::styled("Esc", key), Span::styled(" Done", dim),
     ];
 
     f.render_widget(

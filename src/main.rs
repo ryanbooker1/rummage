@@ -3049,7 +3049,7 @@ async fn handle_form_input(
         return Ok(());
     }
 
-    let field_count = app.form.field_count();
+    let total_slots = app.form.total_slots();
     let focused = app.form.focused_field;
     let current_field = app.form.current_field();
     let storage = current_field.index();
@@ -3067,17 +3067,17 @@ async fn handle_form_input(
             }
         }
         KeyCode::Tab | KeyCode::Down => {
-            app.form.focused_field = (focused + 1) % field_count;
-            app.form.cursor_pos = app.form.fields[app.form.current_field().index()].chars().count();
+            app.form.focused_field = (focused + 1) % total_slots;
+            if !app.form.is_on_button() {
+                app.form.cursor_pos = app.form.fields[app.form.current_field().index()].chars().count();
+            }
             app.clear_status();
         }
         KeyCode::BackTab | KeyCode::Up => {
-            app.form.focused_field = if focused == 0 {
-                field_count - 1
-            } else {
-                focused - 1
-            };
-            app.form.cursor_pos = app.form.fields[app.form.current_field().index()].chars().count();
+            app.form.focused_field = if focused == 0 { total_slots - 1 } else { focused - 1 };
+            if !app.form.is_on_button() {
+                app.form.cursor_pos = app.form.fields[app.form.current_field().index()].chars().count();
+            }
             app.clear_status();
         }
         KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right
@@ -3179,10 +3179,25 @@ async fn handle_form_input(
         }
         KeyCode::Enter => {
             app.clear_status();
-            if current_field == InputField::Exclusions {
+            if app.form.is_on_save() {
+                save_location_form(app, editing_id, config, db_file).await?;
+            } else if app.form.is_on_cancel() {
+                if app.return_to_popup {
+                    app.return_to_popup = false;
+                    app.show_settings_popup = true;
+                    app.settings_popup_tab = 1;
+                    app.screen = Screen::Search;
+                } else {
+                    app.screen = Screen::Config;
+                }
+            } else if current_field == InputField::Exclusions {
                 open_exclude_browser(app, config).await;
             } else {
-                save_location_form(app, editing_id, config, db_file).await?;
+                // Move to next field instead of saving
+                app.form.focused_field = (focused + 1) % total_slots;
+                if !app.form.is_on_button() {
+                    app.form.cursor_pos = app.form.fields[app.form.current_field().index()].chars().count();
+                }
             }
         }
         KeyCode::Backspace => {
