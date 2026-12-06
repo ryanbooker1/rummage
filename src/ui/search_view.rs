@@ -855,27 +855,12 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
                 ("No results found.".to_string(), Theme::dim())
             };
             f.render_widget(Paragraph::new(Span::styled(display_msg, msg_style)), row0);
-
-            // Show location errors below the message
-            if !app.location_errors.is_empty() {
-                render_location_errors(f, row1, app);
-            }
         }
         return;
     }
 
-    // Always show location errors at the bottom even when there are results
-    let (results_area, errors_area) = if !app.location_errors.is_empty() {
-        let err_rows = (app.location_errors.len() as u16 + 1).min(list_area.height / 3);
-        let results_h = list_area.height.saturating_sub(err_rows);
-        (
-            Rect::new(list_area.x, list_area.y, list_area.width, results_h),
-            Some(Rect::new(list_area.x, list_area.y + results_h, list_area.width, err_rows)),
-        )
-    } else {
-        (list_area, None)
-    };
-    let list_area = results_area;
+    let errors_area: Option<Rect> = None;
+    let list_area = list_area;
 
     let pixel_h = list_area.height as usize;
     // Record the actual render pixel_h so scroll logic can use the ground truth
@@ -1037,9 +1022,7 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
         }
     }
 
-    if let Some(ea) = errors_area {
-        render_location_errors(f, ea, app);
-    }
+    let _ = errors_area;
 }
 
 fn render_results_settings_header(f: &mut Frame, area: Rect, app: &App) {
@@ -1099,34 +1082,6 @@ fn render_results_settings_header(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(line), area);
 }
 
-fn render_location_errors(f: &mut Frame, area: Rect, app: &App) {
-    if area.height == 0 || app.location_errors.is_empty() {
-        return;
-    }
-    let header_area = Rect::new(area.x, area.y, area.width, 1);
-    f.render_widget(
-        Paragraph::new(Span::styled(
-            "  ⚠ Location errors — retype query to retry, ^R to rebuild:",
-            Theme::warning(),
-        )),
-        header_area,
-    );
-    for (i, (name, err)) in app.location_errors.iter().enumerate() {
-        let row = i as u16 + 1;
-        if row >= area.height {
-            break;
-        }
-        let row_area = Rect::new(area.x, area.y + row, area.width, 1);
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("    ", Theme::normal()),
-                Span::styled(format!("{:<12}", name), Theme::error()),
-                Span::styled(format!("  {}", err), Theme::dim()),
-            ])),
-            row_area,
-        );
-    }
-}
 
 fn render_path_highlighted(
     path: &str,
