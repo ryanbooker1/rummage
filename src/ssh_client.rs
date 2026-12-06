@@ -296,7 +296,11 @@ impl SshClient {
             pat = shell_escape(pattern),
             path = shell_escape(path)
         );
-        self.exec_streamed(&cmd, |line| {
+        // rg on a large remote filesystem can produce no output for many minutes while
+        // scanning directories with no matches.  Remove the per-read timeout here and
+        // rely on TCP keepalive (already configured) to detect genuinely dead connections.
+        self.session.set_timeout(0);
+        let result = self.exec_streamed(&cmd, |line| {
             // format: filename:lineno:content
             let parts: Vec<&str> = line.splitn(3, ':').collect();
             if parts.len() >= 3 {
@@ -305,7 +309,9 @@ impl SshClient {
                 let content = parts[2].to_string();
                 callback(file, lineno, content);
             }
-        })
+        });
+        self.session.set_timeout(120_000); // restore for subsequent operations
+        result
     }
 }
 
