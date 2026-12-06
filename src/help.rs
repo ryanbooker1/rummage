@@ -197,10 +197,16 @@ rummage                                                          rum(1)
 /// Lines that exceed `text_w` are word-wrapped, with continuation lines
 /// indented to match the original line's leading spaces.
 pub fn visual_lines(text_w: usize) -> Vec<String> {
+    let header = format!(
+        "Built  {}   rum v{}\n\n{}",
+        env!("BUILD_TIMESTAMP"),
+        env!("CARGO_PKG_VERSION"),
+        CONTENT,
+    );
     if text_w == 0 {
-        return CONTENT.lines().map(|l| l.to_string()).collect();
+        return header.lines().map(|l| l.to_string()).collect();
     }
-    CONTENT.lines().flat_map(|line| wrap_line(line, text_w)).collect()
+    header.lines().flat_map(|line| wrap_line(line, text_w)).collect()
 }
 
 fn wrap_line(line: &str, width: usize) -> Vec<String> {
