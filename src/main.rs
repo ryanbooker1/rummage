@@ -26,8 +26,8 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use tokio::sync::mpsc;
 
 use app::{
-    App, IndexMsg, IndexProgress, InputField, MatchType, NameSearchMsg, Screen, SearchMode,
-    SearchMsg, SearchTarget, StatusLevel,
+    App, ExcludeBrowser, ExcludeBrowserMsg, ExcludeFocus, IndexMsg, IndexProgress,
+    InputField, MatchType, NameSearchMsg, Screen, SearchMode, SearchMsg, SearchTarget, StatusLevel,
 };
 
 /// Returns true when a completed `done` search covers the requested `want`
@@ -487,6 +487,36 @@ async fn run_app(
         }
 
         // Check for file browser channel messages
+        // Poll exclude-browser channel.
+        let excl_msgs: Vec<ExcludeBrowserMsg> = if let Some(rx) = &mut app.exclude_browser_rx {
+            let mut msgs = Vec::new();
+            while let Ok(msg) = rx.try_recv() {
+                msgs.push(msg);
+            }
+            msgs
+        } else {
+            Vec::new()
+        };
+        for msg in excl_msgs {
+            match msg {
+                ExcludeBrowserMsg::Entries { path, entries } => {
+                    if let Some(ref mut eb) = app.exclude_browser {
+                        if eb.current_path == path {
+                            eb.entries = entries;
+                            eb.loading = false;
+                            eb.error = None;
+                        }
+                    }
+                }
+                ExcludeBrowserMsg::Error(e) => {
+                    if let Some(ref mut eb) = app.exclude_browser {
+                        eb.loading = false;
+                        eb.error = Some(e);
+                    }
+                }
+            }
+        }
+
         let fb_msgs: Vec<app::FbMsg> = if let Some(rx) = &mut app.fb_rx {
             let mut msgs = Vec::new();
             while let Ok(msg) = rx.try_recv() {
@@ -1945,6 +1975,12 @@ async fn run_app(
             continue;
         }
 
+        // Exclude browser captures keys while open (even inside the form screen).
+        if app.exclude_browser.is_some() {
+            handle_exclude_browser_key(app, key.code);
+            continue;
+        }
+
         // Form input for add/edit location
         if let Screen::AddLocation { editing_id } = app.screen.clone() {
             handle_form_input(app, key.code, key.modifiers, &editing_id, config, db_file, terminal).await?;
@@ -2698,6 +2734,282 @@ fn handle_settings_input(
     }
 }
 
+/// Open the exclude-path browser for the location currently being edited/created.
+/// Uses the form's current Path and SSH fields (if SSH) so it works before the form is saved.
+async fn open_exclude_browser(app: &mut App, _config: &config::Config) {
+    let is_ssh = app.form.is_ssh;
+    let root_path = app.form.fields[InputField::Path.index()].trim().to_string();
+    if root_path.is_empty() {
+        app.set_status("Set the Path field first".to_string(), StatusLevel::Error);
+        return;
+    }
+    let excluded: Vec<String> = app.form.fields[InputField::Exclusions.index()]
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let (tx, rx) = mpsc::channel::<ExcludeBrowserMsg>(32);
+    app.exclude_browser_rx = Some(rx);
+    app.exclude_browser = Some(ExcludeBrowser {
+        is_ssh,
+        root_path: root_path.clone(),
+        current_path: root_path.clone(),
+        entries: Vec::new(),
+        selected_entry: 0,
+        excl_selected: 0,
+        scroll: 0,
+        excluded,
+        loading: true,
+        error: None,
+        focus: ExcludeFocus::Right,
+    });
+
+    if is_ssh {
+        // Build a temporary Location from the form fields for the SSH connection.
+        let host = app.form.fields[InputField::SshHost.index()].trim().to_string();
+        let port_str = app.form.fields[InputField::SshPort.index()].trim();
+        let port = port_str.parse::<u16>().unwrap_or(22);
+        let user = app.form.fields[InputField::SshUser.index()].trim().to_string();
+        let password = app.form.fields[InputField::SshPassword.index()].clone();
+
+        // Try to find the existing saved password from credentials if the form password is empty.
+        let password = if password.is_empty() {
+            if let Screen::AddLocation { editing_id: Some(ref id) } = app.screen.clone() {
+                app.credentials.get(id).cloned().unwrap_or_default()
+            } else {
+                password
+            }
+        } else {
+            password
+        };
+
+        // Construct a minimal Location so we can reuse launch_excl_ssh_load.
+        let loc = config::Location {
+            id: "__excl_browser__".to_string(),
+            name: String::new(),
+            path: root_path.clone(),
+            kind: "ssh".to_string(),
+            enabled: true,
+            excluded_paths: Vec::new(),
+            ssh_host: Some(host),
+            ssh_port: port,
+            ssh_user: Some(user),
+        };
+        file_browser::launch_excl_ssh_load(root_path, loc, password, tx);
+    } else {
+        file_browser::launch_excl_local_load(root_path, tx);
+    }
+}
+
+/// Handle key input while the exclude-path browser is open.
+/// Returns true when the browser consumed the key (caller should not process further).
+fn handle_exclude_browser_key(app: &mut App, code: KeyCode) -> bool {
+    let eb = match app.exclude_browser.as_mut() {
+        Some(eb) => eb,
+        None => return false,
+    };
+
+    match code {
+        KeyCode::Esc => {
+            // Save excluded list back to form field and close.
+            let joined = eb.excluded.join(", ");
+            app.form.fields[InputField::Exclusions.index()] = joined;
+            app.exclude_browser = None;
+            app.exclude_browser_rx = None;
+            return true;
+        }
+        KeyCode::Tab => {
+            let eb = app.exclude_browser.as_mut().unwrap();
+            eb.focus = match eb.focus {
+                ExcludeFocus::Left => ExcludeFocus::Right,
+                ExcludeFocus::Right => ExcludeFocus::Left,
+            };
+            return true;
+        }
+        _ => {}
+    }
+
+    let eb = app.exclude_browser.as_mut().unwrap();
+
+    match eb.focus {
+        ExcludeFocus::Left => {
+            match code {
+                KeyCode::Up => {
+                    if eb.excl_selected > 0 { eb.excl_selected -= 1; }
+                }
+                KeyCode::Down => {
+                    if !eb.excluded.is_empty() && eb.excl_selected + 1 < eb.excluded.len() {
+                        eb.excl_selected += 1;
+                    }
+                }
+                KeyCode::Delete | KeyCode::Backspace => {
+                    if !eb.excluded.is_empty() {
+                        eb.excluded.remove(eb.excl_selected);
+                        if eb.excl_selected > 0 && eb.excl_selected >= eb.excluded.len() {
+                            eb.excl_selected -= 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        ExcludeFocus::Right => {
+            match code {
+                KeyCode::Up => {
+                    if eb.selected_entry > 0 { eb.selected_entry -= 1; }
+                    // Adjust scroll.
+                    if eb.selected_entry < eb.scroll { eb.scroll = eb.selected_entry; }
+                }
+                KeyCode::Down => {
+                    if !eb.entries.is_empty() && eb.selected_entry + 1 < eb.entries.len() {
+                        eb.selected_entry += 1;
+                    }
+                }
+                KeyCode::Enter => {
+                    // Navigate into selected directory.
+                    if let Some(entry) = eb.entries.get(eb.selected_entry).cloned() {
+                        if entry.is_dir {
+                            let new_path = format!(
+                                "{}/{}",
+                                eb.current_path.trim_end_matches('/'),
+                                entry.name
+                            );
+                            eb.current_path = new_path.clone();
+                            eb.entries.clear();
+                            eb.selected_entry = 0;
+                            eb.scroll = 0;
+                            eb.loading = true;
+                            eb.error = None;
+
+                            // Clone fields needed before mutable borrow ends.
+                            let is_ssh = eb.is_ssh;
+                            let root_path = eb.root_path.clone();
+
+                            if let Some(ref tx_holder) = app.exclude_browser_rx {
+                                // We need to get the sender — rebuild channel or store tx separately.
+                                // Since we store only the receiver, we rebuild.
+                                let _ = tx_holder;
+                            }
+                            // Rebuild the channel.
+                            let (tx, rx) = mpsc::channel::<ExcludeBrowserMsg>(32);
+                            app.exclude_browser_rx = Some(rx);
+
+                            if is_ssh {
+                                // We need the SSH location details stored in the browser.
+                                // For simplicity, re-read from form fields.
+                                let host = app.form.fields[InputField::SshHost.index()].trim().to_string();
+                                let port = app.form.fields[InputField::SshPort.index()].trim().parse::<u16>().unwrap_or(22);
+                                let user = app.form.fields[InputField::SshUser.index()].trim().to_string();
+                                let password = {
+                                    let p = app.form.fields[InputField::SshPassword.index()].clone();
+                                    if p.is_empty() {
+                                        if let Screen::AddLocation { editing_id: Some(ref id) } = app.screen.clone() {
+                                            app.credentials.get(id).cloned().unwrap_or_default()
+                                        } else { p }
+                                    } else { p }
+                                };
+                                let loc = config::Location {
+                                    id: "__excl_browser__".to_string(),
+                                    name: String::new(),
+                                    path: root_path,
+                                    kind: "ssh".to_string(),
+                                    enabled: true,
+                                    excluded_paths: Vec::new(),
+                                    ssh_host: Some(host),
+                                    ssh_port: port,
+                                    ssh_user: Some(user),
+                                };
+                                file_browser::launch_excl_ssh_load(new_path, loc, password, tx);
+                            } else {
+                                file_browser::launch_excl_local_load(new_path, tx);
+                            }
+                        }
+                    }
+                }
+                KeyCode::Left => {
+                    // Navigate to parent (if not already at root).
+                    let root = eb.root_path.clone();
+                    let cur = eb.current_path.clone();
+                    let cur_trimmed = cur.trim_end_matches('/');
+                    let root_trimmed = root.trim_end_matches('/');
+                    if cur_trimmed != root_trimmed {
+                        // Go up one level.
+                        let parent = cur_trimmed
+                            .rfind('/')
+                            .map(|i| &cur_trimmed[..i])
+                            .unwrap_or(cur_trimmed)
+                            .to_string();
+                        let new_path = if parent.is_empty() { "/".to_string() } else { parent };
+                        // Don't go above root.
+                        let new_path = if !new_path.starts_with(root_trimmed) {
+                            root.clone()
+                        } else {
+                            new_path
+                        };
+                        let is_ssh = eb.is_ssh;
+                        eb.current_path = new_path.clone();
+                        eb.entries.clear();
+                        eb.selected_entry = 0;
+                        eb.scroll = 0;
+                        eb.loading = true;
+                        eb.error = None;
+
+                        let (tx, rx) = mpsc::channel::<ExcludeBrowserMsg>(32);
+                        app.exclude_browser_rx = Some(rx);
+
+                        if is_ssh {
+                            let host = app.form.fields[InputField::SshHost.index()].trim().to_string();
+                            let port = app.form.fields[InputField::SshPort.index()].trim().parse::<u16>().unwrap_or(22);
+                            let user = app.form.fields[InputField::SshUser.index()].trim().to_string();
+                            let password = {
+                                let p = app.form.fields[InputField::SshPassword.index()].clone();
+                                if p.is_empty() {
+                                    if let Screen::AddLocation { editing_id: Some(ref id) } = app.screen.clone() {
+                                        app.credentials.get(id).cloned().unwrap_or_default()
+                                    } else { p }
+                                } else { p }
+                            };
+                            let loc = config::Location {
+                                id: "__excl_browser__".to_string(),
+                                name: String::new(),
+                                path: root.clone(),
+                                kind: "ssh".to_string(),
+                                enabled: true,
+                                excluded_paths: Vec::new(),
+                                ssh_host: Some(host),
+                                ssh_port: port,
+                                ssh_user: Some(user),
+                            };
+                            file_browser::launch_excl_ssh_load(new_path, loc, password, tx);
+                        } else {
+                            file_browser::launch_excl_local_load(new_path, tx);
+                        }
+                    }
+                }
+                KeyCode::Char(' ') | KeyCode::Insert => {
+                    // Toggle exclude on the selected entry.
+                    if let Some(entry) = eb.entries.get(eb.selected_entry).cloned() {
+                        let rel = crate::ui::exclude_browser::entry_relative_path(
+                            &eb.root_path, &eb.current_path, &entry.name
+                        );
+                        if let Some(pos) = eb.excluded.iter().position(|e| *e == rel) {
+                            eb.excluded.remove(pos);
+                            if eb.excl_selected >= eb.excluded.len() && !eb.excluded.is_empty() {
+                                eb.excl_selected = eb.excluded.len() - 1;
+                            }
+                        } else {
+                            eb.excluded.push(rel);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    true
+}
+
 async fn handle_form_input(
     app: &mut App,
     code: KeyCode,
@@ -2861,7 +3173,11 @@ async fn handle_form_input(
         }
         KeyCode::Enter => {
             app.clear_status();
-            save_location_form(app, editing_id, config, db_file).await?;
+            if current_field == InputField::Exclusions {
+                open_exclude_browser(app, config).await;
+            } else {
+                save_location_form(app, editing_id, config, db_file).await?;
+            }
         }
         KeyCode::Backspace => {
             if current_field != InputField::Type && app.form.cursor_pos > 0 {
