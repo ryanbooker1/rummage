@@ -3091,6 +3091,12 @@ async fn handle_form_input(
             }
             app.clear_status();
         }
+        KeyCode::Right if app.form.is_on_save() => {
+            app.form.focused_field = app.form.field_count() + 1; // → Cancel
+        }
+        KeyCode::Left if app.form.is_on_cancel() => {
+            app.form.focused_field = app.form.field_count(); // → Save
+        }
         KeyCode::Left => {
             if app.form.cursor_pos > 0 {
                 app.form.cursor_pos -= 1;
