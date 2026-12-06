@@ -2845,6 +2845,7 @@ async fn handle_form_input(
             }
         }
         KeyCode::Enter => {
+            app.clear_status();
             save_location_form(app, editing_id, config, db_file).await?;
         }
         KeyCode::Backspace => {
