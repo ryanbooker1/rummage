@@ -859,6 +859,7 @@ mod tests {
             ssh_port: 22,
             ssh_user: None,
             enabled: true,
+            excluded_paths: vec![],
         }
     }
 
