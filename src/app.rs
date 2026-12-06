@@ -231,6 +231,12 @@ impl LocationForm {
             .copied()
             .unwrap_or(InputField::Name)
     }
+
+    /// Total focusable slots = fields + Save button + Cancel button.
+    pub fn total_slots(&self) -> usize { self.field_count() + 2 }
+    pub fn is_on_save(&self) -> bool { self.focused_field == self.field_count() }
+    pub fn is_on_cancel(&self) -> bool { self.focused_field == self.field_count() + 1 }
+    pub fn is_on_button(&self) -> bool { self.focused_field >= self.field_count() }
 }
 
 #[derive(Debug)]
