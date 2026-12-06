@@ -268,14 +268,33 @@ impl SshClient {
 
     /// Grep files on the remote, calling `callback` for each result as it arrives.
     /// Format: callback(filepath, lineno, matched_line).
-    pub fn grep_files_streamed<F>(&self, path: &str, pattern: &str, mut callback: F) -> Result<()>
+    pub fn grep_files_streamed<F>(&self, path: &str, pattern: &str, excluded: &[String], mut callback: F) -> Result<()>
     where
         F: FnMut(String, u64, String),
     {
+        // excluded entries are relative to `path` (the search root).
+        // rg --glob uses path patterns relative to the search root; append /** to exclude subtrees.
+        let rg_excl: String = excluded.iter()
+            .map(|p| format!("--glob {}", shell_escape(&format!("!{}/**", p))))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let grep_excl: String = excluded.iter()
+            .map(|p| format!("--exclude-dir={}", shell_escape(p)))
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        // Prefer ripgrep (much faster, skips binaries); fall back to grep -I (skip binaries).
+        // rg auto-disables color when output is piped; --no-heading gives file:lineno:content format.
         let cmd = format!(
-            "grep -rFn {} {} 2>/dev/null | head -500",
-            shell_escape(pattern),
-            shell_escape(path)
+            "if command -v rg >/dev/null 2>&1; then \
+                rg --no-heading --with-filename -F -n {excl_rg} {pat} {path} 2>/dev/null; \
+             else \
+                grep -rFn -I {excl_grep} {pat} {path} 2>/dev/null; \
+             fi | head -500",
+            excl_rg = rg_excl,
+            excl_grep = grep_excl,
+            pat = shell_escape(pattern),
+            path = shell_escape(path)
         );
         self.exec_streamed(&cmd, |line| {
             // format: filename:lineno:content
