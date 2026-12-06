@@ -3506,8 +3506,20 @@ async fn start_name_search(app: &mut App, config: &Config) {
         let (cancel_tx, cancel_rx) = mpsc::channel::<()>(1);
         app.name_search_cancel_txs.insert(String::new(), cancel_tx);
         app.name_search_pending_sources += 1;
+        // Build absolute excluded paths per location for index-time filtering.
+        let excluded_by_loc: std::collections::HashMap<String, Vec<String>> = config.locations.iter()
+            .filter(|l| l.enabled && !l.excluded_paths.is_empty())
+            .map(|l| {
+                let root = l.path.trim_end_matches('/');
+                let abs: Vec<String> = l.excluded_paths.iter()
+                    .map(|p| format!("{}/{}", root, p.trim_start_matches('/')))
+                    .collect();
+                (l.id.clone(), abs)
+            })
+            .collect();
         search::search_names_indexed_async(
             query.clone(), app.file_index.clone(), loc_filter.clone(),
+            excluded_by_loc,
             target, consecutive, case_sensitive,
             tx.clone(), cancel_rx,
         );

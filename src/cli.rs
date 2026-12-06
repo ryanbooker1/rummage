@@ -201,6 +201,7 @@ async fn run_name_search(
         pending += 1;
         search::search_names_indexed_async(
             query.to_string(), file_index.clone(), loc_filter.clone(),
+            std::collections::HashMap::new(),
             target, consecutive, case_sensitive, tx.clone(), cancel_rx,
         );
     }
@@ -357,7 +358,7 @@ async fn run_content_search(
                 match SshClient::connect(loc, password) {
                     Ok(client) => {
                         let _ = client.grep_files_streamed(
-                            &loc.path, query,
+                            &loc.path, query, &loc.excluded_paths,
                             |path, lineno, text| {
                                 if printed < limit {
                                     print!("{}:{}:{}{}", path, lineno, text, sep);
