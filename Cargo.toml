@@ -25,11 +25,11 @@ dev-tools = []
 ratatui = "0.28"
 crossterm = "0.28"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
-rusqlite = "0.31"
+rusqlite = { version = "0.31", features = ["bundled"] }
 fuzzy-matcher = "0.3"
 aes-gcm = "0.10"
 argon2 = "0.5"
-rand = "0.8"
+getrandom = "0.2"
 ssh2 = "0.9"
 walkdir = "2"
 serde = { version = "1", features = ["derive"] }
@@ -39,6 +39,7 @@ dirs = "5"
 chrono = "0.4"
 anyhow = "1"
 socket2 = "0.5"
+unicode-segmentation = "1"
 unicode-width = "0.1"
 syntect = { version = "5", default-features = false, features = ["default-syntaxes", "parsing", "yaml-load", "regex-fancy", "plist-load"] }
 base64 = "0.22"

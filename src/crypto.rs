@@ -5,7 +5,7 @@ use aes_gcm::{
 use anyhow::{anyhow, Context, Result};
 use argon2::{password_hash::SaltString, Argon2, PasswordHasher};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use rand::RngCore;
+use getrandom::getrandom;
 use std::collections::HashMap;
 
 /// Verify a password against the local sudo. Returns true if correct.
@@ -57,7 +57,7 @@ pub struct CredentialStore;
 impl CredentialStore {
     pub fn generate_salt() -> [u8; 32] {
         let mut salt = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut salt);
+        getrandom(&mut salt).expect("OS RNG failed");
         salt
     }
 
@@ -100,7 +100,7 @@ impl CredentialStore {
             .map_err(|e| anyhow!("Failed to create cipher: {}", e))?;
 
         let mut nonce_bytes = [0u8; 12];
-        rand::thread_rng().fill_bytes(&mut nonce_bytes);
+        getrandom(&mut nonce_bytes).expect("OS RNG failed");
         let nonce = Nonce::from_slice(&nonce_bytes);
 
         let plaintext = serde_json::to_vec(credentials)
