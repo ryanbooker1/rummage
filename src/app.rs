@@ -439,6 +439,10 @@ pub struct App {
     /// Used by the smart ^L handler to decide filter-only vs restart.
     /// Cleared whenever a new search is started.
     pub completed_locations: std::collections::HashSet<String>,
+    /// Which location IDs have finished their content search in the current session.
+    /// Used by the smart ^L handler: if complete, filter only; if not, restart for that location.
+    /// Cleared whenever content search restarts.
+    pub completed_content_locations: std::collections::HashSet<String>,
     /// Set by the help popup to open a temp file in the editor on the next loop tick.
     pub pending_help_content: Option<String>,
     /// True when the user pressed Esc to stop an active search.
@@ -569,6 +573,7 @@ impl App {
             search_status: String::new(),
             completed_search_target: None,
             completed_locations: std::collections::HashSet::new(),
+            completed_content_locations: std::collections::HashSet::new(),
             pending_help_content: None,
             search_stopped: false,
             index_location_counts: cached_location_counts,

@@ -319,6 +319,7 @@ async fn run_app(
                     app.location_search_states.insert(loc_id, (count, current_dir));
                 }
                 SearchMsg::ContentLocationDone { loc_id } => {
+                    app.completed_content_locations.insert(loc_id.clone());
                     app.location_search_states.insert(loc_id, (0, "Complete".to_string()));
                 }
                 SearchMsg::ContentError { loc_id, msg } => {
@@ -728,7 +729,9 @@ async fn run_app(
                     KeyCode::Enter | KeyCode::Char(' ') => {
                         app.active_location = enabled_ids.get(app.location_popup_selected).cloned().flatten();
                         app.show_location_popup = false;
-                        apply_location_change(app, db_file, &mut name_search_timer, &mut filter_rx);
+                        if apply_location_change(app, db_file, &mut name_search_timer, &mut filter_rx) {
+                            start_content_search(app, config).await;
+                        }
                     }
                     _ => {}
                 }
@@ -2104,6 +2107,7 @@ async fn run_app(
                 app.live_confirmed_keys.clear();
                 app.location_search_states.clear();
                 app.completed_locations.clear();
+                app.completed_content_locations.clear();
                 app.reset_search();
                 app.name_search_active = false;
                 app.search_stopped = false;
@@ -2294,7 +2298,9 @@ KeyCode::Char('s') if modifiers.contains(KeyModifiers::CONTROL) => {
             // Cycle location filter (Ctrl+L): All → location[0] → location[1] → … → All
             // Smart: filter-only when target already complete; keep running task when possible.
             app.cycle_active_location();
-            apply_location_change(app, db_file, name_search_timer, filter_rx);
+            if apply_location_change(app, db_file, name_search_timer, filter_rx) {
+                start_content_search(app, config).await;
+            }
         }
         KeyCode::Char('a') if modifiers.contains(KeyModifiers::CONTROL) => {
             // Toggle case-sensitive search (Ctrl+A)
@@ -3483,6 +3489,7 @@ async fn start_name_search(app: &mut App, config: &Config) {
     app.name_search_cancel_txs.clear();
     app.name_search_pending_sources = 0;
     app.completed_locations.clear();
+    app.completed_content_locations.clear();
     app.name_search_active = true;
 
     let query = app.query.clone();
@@ -3594,19 +3601,45 @@ fn flush_pending_index_writes(app: &mut App, db_file: &std::path::Path) {
 ///   • Filter-only — target already complete; just re-filter visible results.
 ///   • Keep running — target task is in progress; cancel tasks for other locs.
 ///   • Restart — target not started/not complete; full restart for target only.
+/// Apply an `active_location` change.
+/// Returns `true` when the caller must restart content search (by calling `start_content_search`).
 fn apply_location_change(
     app: &mut App,
     db_file: &std::path::Path,
     name_search_timer: &mut Option<Instant>,
     filter_rx: &mut Option<tokio::sync::oneshot::Receiver<Vec<app::SearchResult>>>,
-) {
+) -> bool {
+    // Handle content search scoping first (independent of name-search path).
+    // If a content search is running, cancel it; then decide whether the caller
+    // needs to restart it scoped to the new active_location.
+    let needs_content_restart = if app.content_search_active {
+        let restart = match &app.active_location {
+            // Switching back to "all" means we need to restart for all locations.
+            None => true,
+            // Switching to a specific location: only restart if it hasn't finished yet.
+            Some(loc_id) => !app.completed_content_locations.contains(loc_id),
+        };
+        // Cancel the in-flight search unconditionally.
+        if let Some(tx) = &app.search_cancel_tx { tx.try_send(()).ok(); }
+        app.search_cancel_tx = None;
+        app.search_rx = None;
+        app.content_search_active = false;
+        // Flush stale content results so the restart begins from a clean slate.
+        if restart {
+            app.results.retain(|r| matches!(r.match_type, MatchType::Name));
+        }
+        restart
+    } else {
+        false
+    };
+
     if app.query.len() < 2 {
-        // No active search — just re-filter visible results.
+        // No active name search — just re-filter visible results.
         app.refresh_visible_count();
         let vis = app.visible_count;
         if vis == 0 { app.selected = 0; app.result_scroll = 0; }
         else if app.selected >= vis { app.selected = vis - 1; app.result_scroll = 0; }
-        return;
+        return needs_content_restart;
     }
 
     let new_loc = app.active_location.clone();
@@ -3637,7 +3670,7 @@ fn apply_location_change(
         let vis = app.visible_count;
         if vis == 0 { app.selected = 0; app.result_scroll = 0; }
         else if app.selected >= vis { app.selected = vis - 1; app.result_scroll = 0; }
-        return;
+        return needs_content_restart;
     }
 
     if target_complete {
@@ -3661,7 +3694,7 @@ fn apply_location_change(
             if vis == 0 { app.selected = 0; app.result_scroll = 0; }
             else if app.selected >= vis { app.selected = vis - 1; app.result_scroll = 0; }
         }
-        return;
+        return needs_content_restart;
     }
 
     if target_running {
@@ -3682,7 +3715,7 @@ fn apply_location_change(
         let vis = app.visible_count;
         if vis == 0 { app.selected = 0; app.result_scroll = 0; }
         else if app.selected >= vis { app.selected = vis - 1; app.result_scroll = 0; }
-        return;
+        return needs_content_restart;
     }
 
     // Target not complete and not running — restart search scoped to this location.
@@ -3698,6 +3731,7 @@ fn apply_location_change(
     app.reset_search();
     app.name_search_active = true;
     *name_search_timer = Some(Instant::now());
+    needs_content_restart
 }
 
 fn finalize_name_search(app: &mut App, db_file: &std::path::Path) {
@@ -3796,13 +3830,19 @@ async fn start_content_search(app: &mut App, config: &Config) {
     app.search_rx = Some(result_rx);
     app.search_cancel_tx = Some(cancel_tx);
     app.content_search_active = true;
+    app.completed_content_locations.clear();
     // Snapshot index counts as denominators for per-location progress bars.
     app.content_location_totals = app.index_location_counts.clone();
     // Clear previous scan counts.
     if let Ok(mut m) = app.content_scan_counts.lock() { m.clear(); }
 
     let query = app.query.clone();
-    let locations = config.locations.clone();
+    // Only search the active location if one is set; otherwise search all enabled locations.
+    let locations: Vec<_> = if let Some(ref active_id) = app.active_location {
+        config.locations.iter().filter(|l| l.enabled && &l.id == active_id).cloned().collect()
+    } else {
+        config.locations.iter().filter(|l| l.enabled).cloned().collect()
+    };
     let credentials = app.credentials.clone();
     let scan_counts = app.content_scan_counts.clone();
 
