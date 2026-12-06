@@ -192,7 +192,7 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
     };
 
     let modal_width = 60u16.min(area.width.saturating_sub(4));
-    let field_count = if app.form.is_ssh { 7 } else { 3 };
+    let field_count = if app.form.is_ssh { 8 } else { 4 };
     let modal_height = (field_count as u16 * 3 + 4).min(area.height.saturating_sub(4));
     let x = (area.width.saturating_sub(modal_width)) / 2;
     let y = (area.height.saturating_sub(modal_height)) / 2;
@@ -277,6 +277,36 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
                 Span::styled(" SSH", Style::default().fg(FG4).bg(BG)),
                 Span::styled("    ◄► or Space to switch", hint_style),
             ])
+        } else if field == &InputField::Exclusions {
+            // Exclusions field: show count + "Enter to browse" hint instead of raw text.
+            let raw = app.form.get_field(field);
+            let count = raw
+                .split(',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .count();
+            if is_focused {
+                let count_str = if count == 0 {
+                    "none".to_string()
+                } else {
+                    format!("{} path{}", count, if count == 1 { "" } else { "s" })
+                };
+                Line::from(vec![
+                    Span::styled("> ", Style::default().fg(FG4).bg(BG)),
+                    Span::styled(count_str, Style::default().fg(AQUA).bg(BG)),
+                    Span::styled("  [Enter to browse]", Style::default().fg(YELLOW).bg(BG)),
+                ])
+            } else {
+                let count_str = if count == 0 {
+                    "none".to_string()
+                } else {
+                    format!("{} path{}", count, if count == 1 { "" } else { "s" })
+                };
+                Line::from(vec![
+                    Span::styled("> ", Style::default().fg(FG4).bg(BG)),
+                    Span::styled(count_str, Style::default().fg(FG4).bg(BG)),
+                ])
+            }
         } else {
             let value = if field == &InputField::SshPassword {
                 "*".repeat(app.form.get_field(field).len())

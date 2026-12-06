@@ -22,6 +22,7 @@ pub enum InputField {
     SshPort,
     SshUser,
     SshPassword,
+    Exclusions,
 }
 
 impl InputField {
@@ -34,6 +35,7 @@ impl InputField {
             InputField::SshPort => 4,
             InputField::SshUser => 5,
             InputField::SshPassword => 6,
+            InputField::Exclusions => 7,
         }
     }
 
@@ -46,6 +48,7 @@ impl InputField {
             InputField::SshPort => "SSH Port",
             InputField::SshUser => "SSH User",
             InputField::SshPassword => "SSH Password",
+            InputField::Exclusions => "Exclude Paths",
         }
     }
 }
@@ -184,6 +187,7 @@ impl Default for LocationForm {
                 String::from("22"), // SshPort
                 String::new(), // SshUser
                 String::new(), // SshPassword
+                String::new(), // Exclusions
             ],
             focused_field: 0,
             is_ssh: false,
@@ -199,7 +203,7 @@ impl LocationForm {
     }
 
     pub fn field_count(&self) -> usize {
-        if self.is_ssh { 7 } else { 3 }
+        if self.is_ssh { 8 } else { 4 }
     }
 
     /// Display order for form fields — single source of truth used by both
@@ -214,9 +218,10 @@ impl LocationForm {
                 InputField::Path,
                 InputField::SshUser,
                 InputField::SshPassword,
+                InputField::Exclusions,
             ]
         } else {
-            vec![InputField::Name, InputField::Type, InputField::Path]
+            vec![InputField::Name, InputField::Type, InputField::Path, InputField::Exclusions]
         }
     }
 
@@ -300,6 +305,33 @@ pub enum FbMsg {
     Entries { pane: FbPaneTarget, path: String, entries: Vec<FbEntry> },
     FileContent { path: String, lines: Vec<Vec<FbColorSpan>> },
     SshStat { #[allow(dead_code)] path: String, info: Result<SshStatInfo, String> },
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExcludeFocus {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExcludeBrowser {
+    pub is_ssh: bool,
+    pub root_path: String,
+    pub current_path: String,
+    pub entries: Vec<FbEntry>,
+    pub selected_entry: usize,
+    pub excl_selected: usize,
+    pub scroll: usize,
+    pub excluded: Vec<String>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub focus: ExcludeFocus,
+}
+
+#[derive(Debug)]
+pub enum ExcludeBrowserMsg {
+    Entries { path: String, entries: Vec<FbEntry> },
     Error(String),
 }
 
@@ -446,6 +478,8 @@ pub struct App {
     pub visible_count: usize,
     pub fb: Option<FileBrowser>,
     pub fb_rx: Option<tokio::sync::mpsc::Receiver<FbMsg>>,
+    pub exclude_browser: Option<ExcludeBrowser>,
+    pub exclude_browser_rx: Option<tokio::sync::mpsc::Receiver<ExcludeBrowserMsg>>,
     /// Location picker popup state (opened from the Settings tab).
     pub show_location_popup: bool,
     pub location_popup_scroll: usize,
@@ -560,6 +594,8 @@ impl App {
             visible_count: 0,
             fb: None,
             fb_rx: None,
+            exclude_browser: None,
+            exclude_browser_rx: None,
             show_location_popup: false,
             location_popup_scroll: 0,
             location_popup_selected: 0,

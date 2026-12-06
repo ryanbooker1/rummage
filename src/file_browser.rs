@@ -4,7 +4,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use tokio::sync::mpsc;
 
-use crate::app::{FbColorSpan, FbEntry, FbMsg, FbPaneTarget, SshStatInfo};
+use crate::app::{ExcludeBrowserMsg, FbColorSpan, FbEntry, FbMsg, FbPaneTarget, SshStatInfo};
 use crate::config::Location;
 use crate::ssh_client::SshClient;
 
@@ -263,6 +263,32 @@ fn list_ssh_dir(client: &SshClient, path: &str) -> Vec<FbEntry> {
 
 fn shell_escape(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// List only directories at `path` for the exclude-path browser.
+pub fn launch_excl_local_load(path: String, tx: mpsc::Sender<ExcludeBrowserMsg>) {
+    tokio::task::spawn_blocking(move || {
+        let mut entries = list_local_dir(&path);
+        entries.retain(|e| e.is_dir);
+        let _ = tx.blocking_send(ExcludeBrowserMsg::Entries { path, entries });
+    });
+}
+
+/// List only directories at `path` over SSH for the exclude-path browser.
+pub fn launch_excl_ssh_load(path: String, loc: Location, password: String, tx: mpsc::Sender<ExcludeBrowserMsg>) {
+    tokio::task::spawn_blocking(move || {
+        match SshClient::connect(&loc, &password) {
+            Err(e) => {
+                let _ = tx.blocking_send(ExcludeBrowserMsg::Error(e.to_string()));
+            }
+            Ok(client) => {
+                let _ = client.exec_streamed("true", |_| {});
+                let mut entries = list_ssh_dir(&client, &path);
+                entries.retain(|e| e.is_dir);
+                let _ = tx.blocking_send(ExcludeBrowserMsg::Entries { path, entries });
+            }
+        }
+    });
 }
 
 /// Fetch file metadata via `stat` over SSH and send the result back as `FbMsg::SshStat`.
