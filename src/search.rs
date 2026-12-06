@@ -605,9 +605,17 @@ fn search_contents_blocking(
         if location.kind == "ssh" {
             let password = match credentials.get(&location.id) {
                 Some(p) => p.clone(),
-                None => continue,
+                None => {
+                    crate::debug::log(1, &format!("[content] no credentials for SSH '{}' (id={})", location.name, location.id));
+                    let _ = tx.blocking_send(SearchMsg::ContentError {
+                        loc_id: location.id.clone(),
+                        msg: format!("SSH '{}': no credentials stored — open Settings → Locations to re-enter password", location.name),
+                    });
+                    continue;
+                }
             };
 
+            crate::debug::log(1, &format!("[content] connecting to SSH '{}' path={:?}", location.name, location.path));
             let _ = tx.blocking_send(SearchMsg::ContentLocationProgress {
                 loc_id: location.id.clone(),
                 count: 0,
@@ -615,10 +623,16 @@ fn search_contents_blocking(
             });
 
             let client = match SshClient::connect(location, &password) {
-                Ok(c) => c,
+                Ok(c) => {
+                    crate::debug::log(1, &format!("[content] connected to SSH '{}'", location.name));
+                    c
+                }
                 Err(e) => {
-                    eprintln!("SSH connect failed for content search {}: {}", location.name, e);
-                    let _ = tx.blocking_send(SearchMsg::ContentLocationDone { loc_id: location.id.clone() });
+                    crate::debug::log(1, &format!("[content] connect failed for '{}': {}", location.name, e));
+                    let _ = tx.blocking_send(SearchMsg::ContentError {
+                        loc_id: location.id.clone(),
+                        msg: format!("SSH '{}': connect failed: {}", location.name, e),
+                    });
                     continue;
                 }
             };
@@ -626,6 +640,7 @@ fn search_contents_blocking(
             // Warmup: run a trivial command first; without this the first heavy grep
             // may return EOF immediately due to an SSH channel setup race.
             let _ = client.exec_streamed("true", |_| {});
+            crate::debug::log(1, &format!("[content] warmup done for SSH '{}'", location.name));
 
             let _ = tx.blocking_send(SearchMsg::ContentLocationProgress {
                 loc_id: location.id.clone(),
@@ -637,13 +652,14 @@ fn search_contents_blocking(
             let loc_path = location.path.clone();
             let mut result_count = 0usize;
             let mut cancelled = false;
-            let _ = client.grep_files_streamed(&loc_path, query, |file_path, lineno, content| {
+            crate::debug::log(1, &format!("[content] grep start: SSH '{}' path={:?} query={:?}", location.name, loc_path, query));
+            let grep_result = client.grep_files_streamed(&loc_path, query, |file_path, lineno, content| {
                 if cancelled { return; }
                 if cancel_rx.try_recv().is_ok() { cancelled = true; return; }
                 let display_path = location.display_path(&file_path);
                 result_count += 1;
+                crate::debug::log(1, &format!("[content] match #{} in SSH '{}': {}:{}", result_count, location.name, file_path, lineno));
                 // Send a progress message so the UI shows the last matched file path.
-                // We don't have a files-scanned count for SSH grep, so just show the path.
                 let _ = tx.blocking_send(SearchMsg::ContentLocationProgress {
                     loc_id: loc_id.clone(),
                     count: result_count,
@@ -667,6 +683,14 @@ fn search_contents_blocking(
                     cancelled = true;
                 }
             });
+            if let Err(e) = grep_result {
+                crate::debug::log(1, &format!("[content] grep error for SSH '{}': {}", location.name, e));
+                let _ = tx.blocking_send(SearchMsg::ContentError {
+                    loc_id: location.id.clone(),
+                    msg: format!("SSH '{}': grep failed: {}", location.name, e),
+                });
+            }
+            crate::debug::log(1, &format!("[content] grep done for SSH '{}': {} matches", location.name, result_count));
             if cancelled { return; }
             let _ = tx.blocking_send(SearchMsg::ContentLocationDone { loc_id: location.id.clone() });
         } else {
@@ -801,7 +825,9 @@ mod tests {
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 SearchMsg::ContentResult(r) => results.push(r),
-                SearchMsg::ContentLocationProgress { .. } | SearchMsg::ContentLocationDone { .. } => {}
+                SearchMsg::ContentLocationProgress { .. }
+                | SearchMsg::ContentLocationDone { .. }
+                | SearchMsg::ContentError { .. } => {}
                 SearchMsg::ContentDone => break,
             }
         }
@@ -932,5 +958,74 @@ mod tests {
 
         let results = collect_results(&mut rx);
         assert_eq!(results.len(), 0, "disabled location should produce no results");
+    }
+
+    #[tokio::test]
+    async fn test_local_content_two_locations_both_found() {
+        // Both a local "primary" and a second location have matching files.
+        // Content results from both must appear — simulates the local+SSH case
+        // where only one of the two was previously found.
+        let dir1 = TempDir::new().unwrap();
+        let dir2 = TempDir::new().unwrap();
+        fs::write(dir1.path().join("file.txt"), "SEARCHME in location 1\n").unwrap();
+        fs::write(dir2.path().join("file.txt"), "SEARCHME in location 2\n").unwrap();
+
+        let (tx, mut rx) = mpsc::channel(64);
+        let (_, cancel_rx) = mpsc::channel(1);
+        let mut loc1 = make_location(&dir1);
+        loc1.id = "loc1".to_string();
+        let mut loc2 = make_location(&dir2);
+        loc2.id = "loc2".to_string();
+        search_contents(
+            "SEARCHME".to_string(),
+            vec![loc1, loc2],
+            HashMap::new(),
+            tx,
+            cancel_rx,
+            std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+        ).await;
+
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        let results = collect_results(&mut rx);
+        assert_eq!(results.len(), 2, "expected one result from each location; got {} results", results.len());
+        let loc1_found = results.iter().any(|r| r.file.location_id == "loc1");
+        let loc2_found = results.iter().any(|r| r.file.location_id == "loc2");
+        assert!(loc1_found, "expected result from loc1");
+        assert!(loc2_found, "expected result from loc2");
+    }
+
+    #[tokio::test]
+    async fn test_local_content_second_location_not_blocked_by_first() {
+        // If location 1 has a file that matches by both name (via dedup logic being tested
+        // at the app level) and by content, location 2's content result must still appear.
+        // This test verifies both locations produce results when both have matching files.
+        let dir1 = TempDir::new().unwrap();
+        let dir2 = TempDir::new().unwrap();
+        // Different content to verify both results appear independently
+        fs::write(dir1.path().join("notes.txt"), "content_marker: found_it\n").unwrap();
+        fs::write(dir2.path().join("remote.txt"), "content_marker: found_it\n").unwrap();
+
+        let (tx, mut rx) = mpsc::channel(64);
+        let (_, cancel_rx) = mpsc::channel(1);
+        let mut loc1 = make_location(&dir1);
+        loc1.id = "local_id".to_string();
+        let mut loc2 = make_location(&dir2);
+        loc2.id = "remote_id".to_string();
+        search_contents(
+            "content_marker".to_string(),
+            vec![loc1, loc2],
+            HashMap::new(),
+            tx,
+            cancel_rx,
+            std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+        ).await;
+
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        let results = collect_results(&mut rx);
+        assert_eq!(results.len(), 2, "both locations must produce content results");
+        assert!(results.iter().any(|r| r.file.location_id == "local_id"), "local result missing");
+        assert!(results.iter().any(|r| r.file.location_id == "remote_id"), "remote result missing");
     }
 }

@@ -118,9 +118,9 @@ Prints matching paths to stdout — no TUI, works in scripts and pipes.
 ```bash
 rum main                        # find files matching "main"
 rum '*.rs'                      # wildcard: all Rust source files
-rum -m live main                # live scan only (bypass index)
+rum -s live main                # live scan only (bypass index)
 rum -f TODO                     # search file contents for "TODO"
-rum -c README                   # case-sensitive match
+rum -a README                   # case-sensitive match
 rum -t dirs src                 # directories only
 rum -l work query               # restrict to the "work" location
 rum -n 20 '*.toml'              # limit to 20 results
@@ -131,11 +131,11 @@ rum -0 '*.rs' | xargs -0 wc -l  # NUL-separated output for xargs
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--target` | `-t` | `files` | What to search: `files`, `dirs`, `all`, `content` |
-| `--mode` | `-m` | `both` | Search mode: `index`, `live`, `both` |
-| `--content` | `-f` | off | Also grep file contents |
-| `--case-sensitive` | `-c` | off | Case-sensitive matching |
-| `--consecutive` | `-z` | off | Letters must appear in order, no gaps |
+| `--search-target` | `-t` | `all` | What to search: `files`, `dirs`, `all`, `content` |
+| `--search-mode` | `-s` | `both` | Search mode: `index`, `live`, `both` |
+| `--search-file-content` | `-f` | off | Also grep file contents |
+| `--case-sensitive` | `-a` | off | Case-sensitive matching |
+| `--fuzzy` | `-z` | off | Fuzzy matching (non-adjacent letters) |
 | `--location` | `-l` | all | Filter to one location by name or ID |
 | `--limit` | `-n` | `100` | Maximum results to print |
 | `--null` | `-0` | off | NUL-separated output (for `xargs -0`) |

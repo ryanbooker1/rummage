@@ -240,6 +240,7 @@ pub enum SearchMsg {
     ContentResult(SearchResult),
     ContentLocationProgress { loc_id: String, count: usize, current_dir: String },
     ContentLocationDone { loc_id: String },
+    ContentError { loc_id: String, msg: String },
     ContentDone,
 }
 

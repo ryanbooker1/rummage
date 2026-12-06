@@ -321,6 +321,17 @@ async fn run_app(
                 SearchMsg::ContentLocationDone { loc_id } => {
                     app.location_search_states.insert(loc_id, (0, "Complete".to_string()));
                 }
+                SearchMsg::ContentError { loc_id, msg } => {
+                    app.location_search_states.insert(loc_id.clone(), (0, "Complete".to_string()));
+                    let loc_name = app.config.locations.iter()
+                        .find(|l| l.id == loc_id)
+                        .map(|l| l.name.clone())
+                        .unwrap_or_else(|| loc_id.clone());
+                    let short_err = msg.split(':').last().unwrap_or(&msg).trim().to_string();
+                    if !app.location_errors.iter().any(|(n, _)| n == &loc_name) {
+                        app.location_errors.push((loc_name, short_err));
+                    }
+                }
                 SearchMsg::ContentDone => {
                     content_done = true;
                     app.content_search_active = false;
