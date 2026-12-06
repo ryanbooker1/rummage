@@ -15,7 +15,6 @@ fn main() {
         "cargo:rustc-env=BUILD_TIMESTAMP={:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
         year, month, day, hours, mins, secs
     );
-    println!("cargo:rerun-if-changed=build.rs");
 }
 
 fn epoch_days_to_ymd(days: u64) -> (u64, u64, u64) {
