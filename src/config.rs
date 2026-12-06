@@ -16,6 +16,8 @@ pub struct Location {
     pub ssh_user: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub excluded_paths: Vec<String>,
 }
 
 fn default_port() -> u16 {
@@ -136,6 +138,7 @@ impl Config {
                 ssh_port: 22,
                 ssh_user: None,
                 enabled:  true,
+                excluded_paths: vec![],
             });
         }
         Ok(config)
