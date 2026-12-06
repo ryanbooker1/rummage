@@ -585,7 +585,10 @@ fn search_contents_blocking(
     cancel_rx: &mut tokio::sync::mpsc::Receiver<()>,
     scan_counts: &std::sync::Arc<std::sync::Mutex<HashMap<String, usize>>>,
 ) {
-
+    crate::debug::log(0, &format!("search_contents_blocking query={:?} locations={}", query, locations.len()));
+    for loc in locations.iter().filter(|l| l.enabled && !l.excluded_paths.is_empty()) {
+        crate::debug::log(0, &format!("[content] exclusions for '{}': {:?}", loc.name, loc.excluded_paths));
+    }
 
     // Mark all locations as "queued" upfront so the UI shows something for
     // every location, not just the one currently being searched.
@@ -606,7 +609,7 @@ fn search_contents_blocking(
             let password = match credentials.get(&location.id) {
                 Some(p) => p.clone(),
                 None => {
-                    crate::debug::log(1, &format!("[content] no credentials for SSH '{}' (id={})", location.name, location.id));
+                    crate::debug::log(0, &format!("[content] no credentials for SSH '{}' (id={})", location.name, location.id));
                     let _ = tx.blocking_send(SearchMsg::ContentError {
                         loc_id: location.id.clone(),
                         msg: format!("SSH '{}': no credentials stored — open Settings → Locations to re-enter password", location.name),
@@ -615,7 +618,7 @@ fn search_contents_blocking(
                 }
             };
 
-            crate::debug::log(1, &format!("[content] connecting to SSH '{}' path={:?}", location.name, location.path));
+            crate::debug::log(0, &format!("[content] connecting to SSH '{}' path={:?}", location.name, location.path));
             let _ = tx.blocking_send(SearchMsg::ContentLocationProgress {
                 loc_id: location.id.clone(),
                 count: 0,
@@ -628,7 +631,7 @@ fn search_contents_blocking(
                     c
                 }
                 Err(e) => {
-                    crate::debug::log(1, &format!("[content] connect failed for '{}': {}", location.name, e));
+                    crate::debug::log(0, &format!("[content] connect failed for '{}': {}", location.name, e));
                     let _ = tx.blocking_send(SearchMsg::ContentError {
                         loc_id: location.id.clone(),
                         msg: format!("SSH '{}': connect failed: {}", location.name, e),
@@ -652,8 +655,8 @@ fn search_contents_blocking(
             let loc_path = location.path.clone();
             let mut result_count = 0usize;
             let mut cancelled = false;
-            crate::debug::log(1, &format!("[content] grep start: SSH '{}' path={:?} query={:?}", location.name, loc_path, query));
-            let grep_result = client.grep_files_streamed(&loc_path, query, |file_path, lineno, content| {
+            crate::debug::log(0, &format!("[content] grep start: SSH '{}' path={:?} query={:?}", location.name, loc_path, query));
+            let grep_result = client.grep_files_streamed(&loc_path, query, &location.excluded_paths, |file_path, lineno, content| {
                 if cancelled { return; }
                 if cancel_rx.try_recv().is_ok() { cancelled = true; return; }
                 let display_path = location.display_path(&file_path);
@@ -684,13 +687,13 @@ fn search_contents_blocking(
                 }
             });
             if let Err(e) = grep_result {
-                crate::debug::log(1, &format!("[content] grep error for SSH '{}': {}", location.name, e));
+                crate::debug::log(0, &format!("[content] grep error for SSH '{}': {}", location.name, e));
                 let _ = tx.blocking_send(SearchMsg::ContentError {
                     loc_id: location.id.clone(),
                     msg: format!("SSH '{}': grep failed: {}", location.name, e),
                 });
             }
-            crate::debug::log(1, &format!("[content] grep done for SSH '{}': {} matches", location.name, result_count));
+            crate::debug::log(0, &format!("[content] grep done for SSH '{}': {} matches", location.name, result_count));
             if cancelled { return; }
             let _ = tx.blocking_send(SearchMsg::ContentLocationDone { loc_id: location.id.clone() });
         } else {
@@ -705,10 +708,27 @@ fn search_contents_blocking(
                 current_dir: "searching…".to_string(),
             });
 
+            // excluded_paths are relative to location.path; build absolute paths for matching.
+            let excluded: Vec<std::path::PathBuf> = location.excluded_paths.iter()
+                .map(|p| {
+                    let rel = std::path::Path::new(p);
+                    if rel.is_absolute() {
+                        // Migration: old configs stored absolute paths — use as-is.
+                        rel.to_path_buf()
+                    } else {
+                        root.join(rel)
+                    }
+                })
+                .collect();
+            crate::debug::log(0, &format!("[content] local '{}' scanning root={:?} exclusions={:?}", location.name, root, excluded));
             let walker = walkdir::WalkDir::new(root)
                 .follow_links(false)
                 .into_iter()
-                .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'));
+                .filter_entry(move |e| {
+                    if e.depth() == 0 { return true; }
+                    if e.file_name().to_string_lossy().starts_with('.') { return false; }
+                    !excluded.iter().any(|ex| e.path().starts_with(ex))
+                });
 
             let mut file_count = 0usize;
 
@@ -795,6 +815,7 @@ fn search_contents_blocking(
                     }
                 }
             }
+            crate::debug::log(0, &format!("[content] local '{}' done: {} files scanned", location.name, file_count));
             let _ = tx.blocking_send(SearchMsg::ContentLocationDone { loc_id: location.id.clone() });
         }
     }

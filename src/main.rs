@@ -66,7 +66,7 @@ async fn async_main(cli_args: cli::Cli) -> Result<()> {
     // Load config
     let mut config = Config::load().context("Failed to load config")?;
     debug::set_level(config.settings.debug_level);
-    debug::log(2, "rummage starting");
+    debug::log(0, &format!("rummage DEV starting, debug_level={}", config.settings.debug_level));
 
     // Open / create DB
     let db_file = db_path();
@@ -1182,6 +1182,7 @@ async fn run_app(
                                     let mut form = crate::app::LocationForm::default();
                                     form.fields[0] = loc.name.clone();
                                     form.fields[2] = loc.path.clone();
+                                    form.fields[InputField::Exclusions.index()] = loc.excluded_paths.join(", ");
                                     form.is_ssh = loc.kind == "ssh";
                                     if form.is_ssh {
                                         form.fields[3] = loc.ssh_host.clone().unwrap_or_default();
@@ -1222,6 +1223,7 @@ async fn run_app(
                         let mut form = crate::app::LocationForm::default();
                         form.fields[0] = loc.name.clone();
                         form.fields[2] = loc.path.clone();
+                        form.fields[InputField::Exclusions.index()] = loc.excluded_paths.join(", ");
                         form.is_ssh = loc.kind == "ssh";
                         if form.is_ssh {
                             form.fields[3] = loc.ssh_host.clone().unwrap_or_default();
@@ -2607,6 +2609,7 @@ async fn handle_config_input(
                 let mut form = app::LocationForm::default();
                 form.fields[InputField::Name.index()] = loc.name.clone();
                 form.fields[InputField::Path.index()] = loc.path.clone();
+                form.fields[InputField::Exclusions.index()] = loc.excluded_paths.join(", ");
                 form.is_ssh = loc.kind == "ssh";
                 if form.is_ssh {
                     form.fields[InputField::SshHost.index()] =
@@ -2807,6 +2810,7 @@ async fn handle_form_input(
                         ssh_port: port,
                         ssh_user: Some(user),
                         enabled: true,
+                        excluded_paths: vec![],
                     };
                     app.set_status(format!("Testing SSH connection to {}…", host), StatusLevel::Info);
                     let _ = terminal.draw(|f| ui::render(f, app));
@@ -2989,6 +2993,22 @@ async fn save_location_form(
 
     let had_ssh_password = app.form.is_ssh && !ssh_password.is_empty();
 
+    // Normalise excluded paths to relative (relative to `path`).
+    // Old configs stored absolute paths; strip the location-root prefix if present.
+    let excl_root = format!("{}/", path.trim_end_matches('/'));
+    let excluded_paths: Vec<String> = app.form.fields[InputField::Exclusions.index()]
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.starts_with(&excl_root) {
+                s[excl_root.len()..].to_string()
+            } else {
+                s
+            }
+        })
+        .collect();
+
     if let Some(id) = editing_id {
         // Update existing
         if let Some(loc) = config.locations.iter_mut().find(|l| &l.id == id) {
@@ -2998,6 +3018,7 @@ async fn save_location_form(
             loc.ssh_host = ssh_host;
             loc.ssh_port = ssh_port;
             loc.ssh_user = ssh_user;
+            loc.excluded_paths = excluded_paths;
         }
         // Update credentials if SSH
         if had_ssh_password {
@@ -3016,6 +3037,7 @@ async fn save_location_form(
             ssh_port,
             ssh_user,
             enabled: true,
+            excluded_paths,
         };
         config.locations.push(loc);
 
