@@ -107,6 +107,15 @@ fn rebuild_index_blocking(
             // Stream files into a buffer; batch-write to DB every BATCH_SIZE rows.
             // Writing one row per SQLite transaction is catastrophically slow at scale
             // (1.9M files × 1 fsync each = many minutes). Batching gives ~100× speedup.
+            // Build absolute excluded prefixes for fast path filtering.
+            let ssh_root = location.path.trim_end_matches('/').to_string();
+            let ssh_excl: Vec<String> = location.excluded_paths.iter()
+                .map(|p| format!("{}/{}", ssh_root, p.trim_start_matches('/')))
+                .collect();
+            let is_excluded = move |p: &str| -> bool {
+                ssh_excl.iter().any(|ex| p == ex || p.starts_with(&format!("{}/", ex)))
+            };
+
             const BATCH: usize = 5_000;
             let loc_id = location.id.clone();
             let loc_name = location.name.clone();
@@ -114,6 +123,7 @@ fn rebuild_index_blocking(
             let mut last_path = String::new();
 
             let stream_result = client.list_files_streamed(&location.path, |file_path| {
+                if is_excluded(file_path) { return; }
                 file_buf.push(file_path.to_string());
                 last_path = file_path.to_string();
                 current += 1;
@@ -152,6 +162,7 @@ fn rebuild_index_blocking(
             let mut dir_buf: Vec<String> = Vec::with_capacity(BATCH);
             let mut last_dir = String::new();
             client.list_dirs_streamed(&location.path, |dir_path| {
+                if is_excluded(dir_path) { return; }
                 dir_buf.push(dir_path.to_string());
                 last_dir = dir_path.to_string();
                 current += 1;
@@ -188,15 +199,22 @@ fn rebuild_index_blocking(
                 path: location.path.clone(),
             });
 
+            let excl: Vec<std::path::PathBuf> = location.excluded_paths.iter()
+                .map(|p| {
+                    let r = std::path::Path::new(p);
+                    if r.is_absolute() { r.to_path_buf() } else { root.join(r) }
+                })
+                .collect();
             let walker = walkdir::WalkDir::new(root)
                 .follow_links(false)
                 .into_iter()
-                .filter_entry(|e| {
+                .filter_entry(move |e| {
                     if e.depth() == 0 { return true; }
                     let name = e.file_name().to_string_lossy();
-                    !name.starts_with('.') && !matches!(name.as_ref(),
-                        "node_modules" | "Trash" | "__pycache__"
-                    )
+                    if name.starts_with('.') || matches!(name.as_ref(), "node_modules" | "Trash" | "__pycache__") {
+                        return false;
+                    }
+                    !excl.iter().any(|ex| e.path().starts_with(ex))
                 });
 
             const BATCH: usize = 5_000;

@@ -51,8 +51,9 @@ async fn main() {
                     let (tx, mut rx) = mpsc::channel::<NameSearchMsg>(512);
                     let (_cancel_tx, cancel_rx) = mpsc::channel::<()>(1);
                     search_names_indexed_async(
-                        "nixos".to_string(), file_index, None, SearchTarget::Folders,
-                        true, false, tx, cancel_rx,
+                        "nixos".to_string(), file_index, None,
+                        std::collections::HashMap::new(),
+                        SearchTarget::Folders, true, false, tx, cancel_rx,
                     );
                     let mut indexed_count = 0;
                     loop {

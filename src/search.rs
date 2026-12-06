@@ -12,6 +12,8 @@ pub fn search_names_indexed_async(
     query: String,
     index: Arc<RwLock<Vec<IndexedFile>>>,
     active_location: Option<String>,
+    // loc_id → absolute excluded paths (e.g. ["/home/ryan/files/movies"])
+    excluded_by_loc: HashMap<String, Vec<String>>,
     target: SearchTarget,
     consecutive: bool,
     case_sensitive: bool,
@@ -43,6 +45,15 @@ pub fn search_names_indexed_async(
             }
             if let Some(ref loc_id) = active_location {
                 if &file.location_id != loc_id {
+                    continue;
+                }
+            }
+            // Skip files/dirs under excluded paths (paths are absolute in the index).
+            if let Some(excl) = excluded_by_loc.get(&file.location_id) {
+                if excl.iter().any(|ex| {
+                    let p = &file.path;
+                    p == ex || p.starts_with(&format!("{}/", ex)) || p.starts_with(&format!("{}\\", ex))
+                }) {
                     continue;
                 }
             }
@@ -102,10 +113,20 @@ pub fn search_names_live_async(
             if !root.exists() {
                 continue;
             }
+            let excl: Vec<std::path::PathBuf> = location.excluded_paths.iter()
+                .map(|p| {
+                    let r = std::path::Path::new(p);
+                    if r.is_absolute() { r.to_path_buf() } else { root.join(r) }
+                })
+                .collect();
             let walker = walkdir::WalkDir::new(root)
                 .follow_links(false)
                 .into_iter()
-                .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'));
+                .filter_entry(move |e| {
+                    if e.depth() == 0 { return true; }
+                    if e.file_name().to_string_lossy().starts_with('.') { return false; }
+                    !excl.iter().any(|ex| e.path().starts_with(ex))
+                });
             let mut walk_count = 0usize;
             for entry in walker.flatten() {
                 if cancel_rx.try_recv().is_ok() {
