@@ -27,55 +27,72 @@ browse the file tree — all from the terminal.
 
 ### NixOS (traditional configuration, no flakes)
 
-Get the sha256 hash for the version you want:
+**1. Pick the version to install.** Copy the full commit ID of the latest
+commit from the [commit list](https://github.com/ryanbooker1/rummage/commits/main)
+(or run `git ls-remote https://github.com/ryanbooker1/rummage main`).
+
+**2. Get its hash** (replace `COMMIT` with that ID):
 
 ```bash
 nix-prefetch-url --unpack \
-  https://github.com/ryanbooker1/rummage/archive/main.tar.gz
+  https://github.com/ryanbooker1/rummage/archive/COMMIT.tar.gz
 ```
 
-Add to your `/etc/nixos/configuration.nix`:
+**3. Add rummage to your `/etc/nixos/configuration.nix`**, filling in the
+commit ID as `rev` and the output of step 2 as `sha256`:
 
 ```nix
 { config, pkgs, ... }:
 
 let
-  rummage = pkgs.rustPlatform.buildRustPackage {
-    pname = "rummage";
-    version = "0.1.0";
+  rummage =
+    let
+      src = pkgs.fetchFromGitHub {
+        owner  = "ryanbooker1";
+        repo   = "rummage";
+        rev    = "COMMIT";                 # full commit ID from step 1
+        sha256 = "OUTPUT-OF-STEP-2";       # hash from nix-prefetch-url
+      };
+    in
+    pkgs.rustPlatform.buildRustPackage {
+      pname = "rummage";
+      version = "0.1.0";
+      inherit src;
 
-    src = pkgs.fetchFromGitHub {
-      owner  = "ryanbooker1";
-      repo   = "rummage";
-      rev    = "main";
-      sha256 = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+      cargoLock.lockFile = "${src}/Cargo.lock";
+
+      nativeBuildInputs = with pkgs; [ pkg-config ];
+      buildInputs       = with pkgs; [ openssl libssh2 zlib ];
+
+      PKG_CONFIG_PATH = pkgs.lib.makeSearchPathOutput "dev" "lib/pkgconfig"
+        (with pkgs; [ openssl libssh2 zlib ]);
+
+      postInstall = ''
+        install -Dm644 man/rum.1 $out/share/man/man1/rum.1
+      '';
     };
-
-    cargoLock.lockFile = ./Cargo.lock;
-
-    nativeBuildInputs = with pkgs; [ pkg-config ];
-    buildInputs       = with pkgs; [ openssl libssh2 zlib ];
-
-    PKG_CONFIG_PATH = pkgs.lib.makeSearchPathOutput "dev" "lib/pkgconfig"
-      (with pkgs; [ openssl libssh2 zlib ]);
-
-    postInstall = ''
-      install -Dm644 man/rum.1 $out/share/man/man1/rum.1
-    '';
-  };
 in
 {
-  environment.systemPackages = [ rummage ];
+  environment.systemPackages = [
+    rummage
+    pkgs.wl-clipboard   # optional: mouse copy to clipboard on Wayland (pkgs.xclip on X11)
+  ];
 }
 ```
 
-Then rebuild:
+**4. Rebuild:**
 
 ```bash
 sudo nixos-rebuild switch
 ```
 
-See [`configuration.nix.example`](configuration.nix.example) for a full annotated example including update instructions.
+**Updating later:** repeat steps 1 and 2 for the newest commit, put the new
+`rev` and `sha256` into your configuration, and rebuild. Use a commit ID rather
+than `main` — `main` changes with every update, which makes the hash stop
+matching and the build fail.
+
+See [`configuration.nix.example`](configuration.nix.example) for an annotated
+version of the same example.
 
 ### Any Linux (via Nix package manager)
 

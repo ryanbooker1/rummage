@@ -21,3 +21,6 @@ backup-*/
 
 # Personal notes
 src/ryan-notes.txt
+
+# Personal NixOS config (local only, never push)
+packages.nix

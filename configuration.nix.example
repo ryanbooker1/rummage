@@ -2,13 +2,18 @@
 # Installing rummage on NixOS (traditional configuration, no flakes)
 # ──────────────────────────────────────────────────────────────────────────────
 #
-# Step 1: Get the sha256 hash for the version you want to pin.
+# Step 1: Pick the version to install: copy the full commit ID of the latest
+#         commit from https://github.com/ryanbooker1/rummage/commits/main
+#         (or run: git ls-remote https://github.com/ryanbooker1/rummage main)
+#
+#         Then get its hash (replace COMMIT with that ID):
 #
 #   nix-prefetch-url --unpack \
-#     https://github.com/ryanbooker1/rummage/archive/main.tar.gz
+#     https://github.com/ryanbooker1/rummage/archive/COMMIT.tar.gz
 #
-#   Replace "main" with a specific commit hash or tag for a reproducible build.
-#   Update the sha256 value below with the output of that command.
+#   Put the commit ID in `rev` and the command's output in `sha256` below.
+#   Don't use "main" as the rev: it changes with every update, so the hash
+#   stops matching and the build fails.
 #
 # Step 2: Add the package expression below to your /etc/nixos/configuration.nix
 #         (or a file imported by it).
@@ -20,49 +25,51 @@
 { config, pkgs, ... }:
 
 let
-  rummage = pkgs.rustPlatform.buildRustPackage {
-    pname = "rummage";
-    version = "0.1.0";
+  rummage =
+    let
+      src = pkgs.fetchFromGitHub {
+        owner  = "ryanbooker1";
+        repo   = "rummage";
+        rev    = "COMMIT";            # ← full commit ID, e.g. "06be6a5ea1b5..."
+        sha256 = "OUTPUT-OF-PREFETCH";  # ← output of nix-prefetch-url (Step 1)
+      };
+    in
+    pkgs.rustPlatform.buildRustPackage {
+      pname = "rummage";
+      version = "0.1.0";
+      inherit src;
 
-    src = pkgs.fetchFromGitHub {
-      owner  = "ryanbooker1";          # ← replace with your GitHub username
-      repo   = "rummage";
-      rev    = "main";              # ← pin to a commit hash for reproducibility
-                                    #   e.g. "a1b2c3d4e5f6..."
-      sha256 = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-                                    # ← replace with output of nix-prefetch-url
+      cargoLock = {
+        lockFile = "${src}/Cargo.lock"; # read from the fetched source
+      };
+
+      nativeBuildInputs = with pkgs; [ pkg-config ];
+      buildInputs       = with pkgs; [ openssl libssh2 zlib ];
+
+      PKG_CONFIG_PATH = pkgs.lib.makeSearchPathOutput "dev" "lib/pkgconfig"
+        (with pkgs; [ openssl libssh2 zlib ]);
+
+      postInstall = ''
+        install -Dm644 man/rum.1 $out/share/man/man1/rum.1
+      '';
+
+      meta = with pkgs.lib; {
+        description = "Fuzzy file finder TUI with SSH support";
+        homepage    = "https://github.com/ryanbooker1/rummage";
+        license     = licenses.mit;
+        mainProgram = "rum";
+      };
     };
-
-    cargoLock = {
-      lockFile = ./Cargo.lock;      # nix reads this from the fetched source
-    };
-
-    nativeBuildInputs = with pkgs; [ pkg-config ];
-    buildInputs       = with pkgs; [ openssl libssh2 zlib ];
-
-    PKG_CONFIG_PATH = pkgs.lib.makeSearchPathOutput "dev" "lib/pkgconfig"
-      (with pkgs; [ openssl libssh2 zlib ]);
-
-    postInstall = ''
-      install -Dm644 man/rum.1 $out/share/man/man1/rum.1
-    '';
-
-    meta = with pkgs.lib; {
-      description = "Fuzzy file finder TUI with SSH support";
-      homepage    = "https://github.com/ryanbooker1/rummage";
-      license     = licenses.mit;
-      mainProgram = "rum";
-    };
-  };
 in
 {
   environment.systemPackages = with pkgs; [
     rummage
 
-    # Recommended: editor support (bs opens files in nvim by default)
+    # Recommended: editor support (rum opens files in nvim by default)
     # neovim
 
-    # Optional: clipboard support when copying paths from the file browser
+    # Optional: clipboard support for mouse copy (right-click a result,
+    # or drag-select in the file preview)
     # xclip   # X11
     # wl-clipboard  # Wayland
   ];
@@ -73,11 +80,11 @@ in
 # Updating to a new version
 # ──────────────────────────────────────────────────────────────────────────────
 #
-# 1. Get the new hash:
+# 1. Copy the newest commit ID and get its hash:
 #      nix-prefetch-url --unpack \
 #        https://github.com/ryanbooker1/rummage/archive/NEW_COMMIT.tar.gz
 #
-# 2. Update `rev` and `sha256` above.
+# 2. Update `rev` (the commit ID) and `sha256` (the command's output) above.
 #
 # 3. Run: sudo nixos-rebuild switch
 #
