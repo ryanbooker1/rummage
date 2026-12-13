@@ -58,6 +58,21 @@ KEYBOARD SHORTCUTS
     Space           Toggle location enabled / disabled
     ^Z              Test SSH connection (in edit form)
 
+  Mouse
+    Click           Select a result, row, tab, field or button
+    Double-click    Open (result, folder, file); rebuild/clear index
+    Click a label   Same as its shortcut (e.g. ^S search_mode)
+    Right-click     Copy a result's full path to the clipboard
+    Middle-click    Open the file browser at a result
+    Drag in preview Select text; it is copied when you release
+    Wheel           Scroll lists and the file preview
+    Click outside   Close the menu or info popup
+    File browser    Click left pane = up a level; double-click a
+                    folder = into it; click right pane = into the
+                    highlighted folder
+    Shift+drag      Terminal's own selection (most terminals)
+    Disable with mouse_enabled = false under [settings] in config.toml
+
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 WILDCARD SEARCH

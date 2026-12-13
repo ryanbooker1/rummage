@@ -6,8 +6,10 @@ use ratatui::{
     Frame,
 };
 use unicode_width::UnicodeWidthChar;
+use crossterm::event::KeyCode;
 
 use crate::app::{App, FbColorSpan, FbEntry, FbPane, FileBrowser};
+use crate::mouse::{self, PreviewGeom, PreviewSel, Target};
 use crate::ui::theme::{Theme, BG, BG4, AQUA, YELLOW, BLUE, FG4};
 
 // ── Layout helpers ────────────────────────────────────────────────────────────
@@ -31,6 +33,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     };
 
     f.render_widget(Clear, area);
+    // Full-screen overlay: nothing underneath should receive clicks.
+    app.hit(area, Target::Absorb);
 
     let header_h = 3u16.min(area.height);
     let header_area  = Rect::new(area.x, area.y, area.width, header_h);
@@ -82,9 +86,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     if fb.at_location_root {
         render_label_pane(f, left_area, " Locations ");
     } else {
-        render_dir_pane(f, left_area, &fb.left, false, None, false);
+        app.hit(left_area, Target::FbLeftPane);
+        render_dir_pane(f, left_area, &fb.left, false, None, false, None);
     }
-    render_dir_pane(f, mid_area, &fb.middle, !fb.preview_focused, None, fb.middle_wrap);
+    app.hit(mid_area, Target::FbMiddlePane);
+    render_dir_pane(f, mid_area, &fb.middle, !fb.preview_focused, None, fb.middle_wrap, Some((app, Target::FbMiddleRow)));
 
     if middle_sel_is_file {
         let file_entry = fb.middle.entries.get(fb.middle.selected);
@@ -96,11 +102,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         } else {
             (file_entry.map(|e| e.name.as_str()).unwrap_or(""), file_entry)
         };
+        app.hit(right_area, Target::FbPreview);
+        let sel = fb.preview_sel.as_ref()
+            .filter(|s| s.path == fb.right_lines_path && s.wrap == fb.preview_wrap);
         render_file_content_pane(
             f, right_area,
             display_name, display_entry,
             &fb.right_lines, fb.right_content_loading,
             fb.preview_focused, fb.preview_scroll, fb.preview_wrap,
+            sel, app,
         );
     } else {
         let title_override = if fb.at_location_root && !fb.right.path.is_empty() {
@@ -108,7 +118,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         } else {
             None
         };
-        render_dir_pane(f, right_area, &fb.right, false, title_override.as_deref(), false);
+        if !fb.at_location_root || !fb.right.path.is_empty() {
+            app.hit(right_area, Target::FbRightDirPane);
+        }
+        render_dir_pane(f, right_area, &fb.right, false, title_override.as_deref(), false, Some((app, Target::FbRightRow)));
     }
 
 }
@@ -193,6 +206,23 @@ fn render_header(f: &mut Frame, area: Rect, app: &App) {
         mid.push(Span::styled(" ".repeat(pad), Style::default().bg(BG)));
     }
     mid.push(Span::styled("│", Theme::primary()));
+
+    // Each "key label" pair in the hint row is clickable and sends that key.
+    let groups: Vec<(usize, usize, Target)> = mid.iter().enumerate()
+        .filter_map(|(i, s)| {
+            let t = match s.content.as_ref() {
+                "←" => mouse::key(KeyCode::Left),
+                "→" => mouse::key(KeyCode::Right),
+                "w" => mouse::key(KeyCode::Char('w')),
+                "Enter" | "Enter/→" => mouse::key(KeyCode::Enter),
+                "F1" | "Space/F1" => mouse::key(KeyCode::F(1)),
+                "^C/Esc" => mouse::ctrl('c'),
+                _ => return None,
+            };
+            Some((i, i + 1, t))
+        })
+        .collect();
+    app.hit_spans(area.x, area.y + 1, area.right(), &mid, &groups);
 
     f.render_widget(
         Paragraph::new(Line::from(mid)).style(Style::default().bg(BG)),
@@ -286,6 +316,8 @@ fn render_dir_pane(
     is_active: bool,
     title_override: Option<&str>,
     wrap: bool,
+    // When set, each visible row is registered as a click target (middle pane).
+    hits: Option<(&App, fn(usize) -> Target)>,
 ) {
     if area.width < 3 { return; }
 
@@ -372,6 +404,7 @@ fn render_dir_pane(
                 offset = end;
 
                 let row = Rect::new(inner.x, inner.y + visual_row as u16, inner.width, 1);
+                if let Some((app, row_target)) = hits { app.hit(row, row_target(entry_idx)); }
                 f.render_widget(
                     Paragraph::new(Line::from(vec![
                         Span::styled(prefix.to_string(), style),
@@ -403,6 +436,12 @@ fn render_dir_pane(
             pane.scroll.min(total.saturating_sub(1))
         };
         let end = (scroll + pixel_h).min(total);
+        if let Some((app, row_target)) = hits {
+            for idx in scroll..end {
+                let y = inner.y + (idx - scroll) as u16;
+                app.hit(Rect::new(inner.x, y, inner.width, 1), row_target(idx));
+            }
+        }
 
         let items: Vec<ListItem> = pane.entries[scroll..end]
             .iter()
@@ -479,6 +518,8 @@ fn render_file_content_pane(
     is_focused: bool,
     scroll: usize,
     wrap: bool,
+    sel: Option<&PreviewSel>,
+    app: &App,
 ) {
     if area.width < 3 { return; }
 
@@ -543,16 +584,17 @@ fn render_file_content_pane(
     // Reserve 1 column on the right for the scrollbar
     let scrollbar_x = inner.x + inner.width.saturating_sub(1);
     let content_w = inner.width.saturating_sub(1) as usize;
-    let display_lines: Vec<Vec<FbColorSpan>> = if wrap {
-        lines.iter().flat_map(|spans| wrap_line(spans, content_w.max(1))).collect()
-    } else {
-        lines.iter().cloned().collect()
-    };
+    let display_lines = preview_rows(lines, wrap, content_w);
 
     let total_lines = display_lines.len();
     let scroll = scroll.min(total_lines.saturating_sub(pixel_h));
     let end = (scroll + pixel_h).min(total_lines);
     let rendered_lines = end - scroll;
+    app.preview_geom.set(PreviewGeom {
+        rect: Rect::new(inner.x, content_y, content_w as u16, content_h),
+        scroll,
+        total_rows: total_lines,
+    });
 
     // Write every cell in the content area directly into the buffer.
     // This guarantees no cell is left with stale content from a previous frame,
@@ -564,17 +606,20 @@ fn render_file_content_pane(
         let col_end = inner.x + content_w as u16;
 
         if i < rendered_lines {
-            for (text, (r, g, b)) in &display_lines[scroll + i] {
+            let row_idx = scroll + i;
+            for (text, (r, g, b)) in &display_lines[row_idx].0 {
                 for ch in text.chars() {
                     if ch == '\n' || ch == '\r' || ch.is_control() { continue; }
                     let ch_w = UnicodeWidthChar::width(ch).unwrap_or(1) as u16;
                     if col_x + ch_w > col_end { break; }
+                    let selected = sel.map_or(false, |s| s.contains(row_idx, (col_x - inner.x) as usize));
+                    let (fg, bg) = if selected { (BG, AQUA) } else { (Color::Rgb(*r, *g, *b), BG) };
                     buf[(col_x, row_y)]
                         .set_char(ch)
-                        .set_fg(Color::Rgb(*r, *g, *b))
-                        .set_bg(BG);
+                        .set_fg(fg)
+                        .set_bg(bg);
                     if ch_w == 2 && col_x + 1 < col_end {
-                        buf[(col_x + 1, row_y)].set_char(' ').set_fg(Color::Reset).set_bg(BG);
+                        buf[(col_x + 1, row_y)].set_char(' ').set_fg(Color::Reset).set_bg(bg);
                     }
                     col_x += ch_w;
                 }
@@ -607,6 +652,18 @@ fn render_file_content_pane(
                 .set_fg(style.fg.unwrap_or(Color::Reset))
                 .set_bg(BG);
         }
+    }
+}
+
+/// Display rows for the preview: (spans, is_wrap_continuation).
+/// Shared by the renderer and the mouse copy code so both agree on layout.
+pub fn preview_rows(lines: &[Vec<FbColorSpan>], wrap: bool, content_w: usize) -> Vec<(Vec<FbColorSpan>, bool)> {
+    if wrap {
+        lines.iter().flat_map(|spans| {
+            wrap_line(spans, content_w.max(1)).into_iter().enumerate().map(|(i, r)| (r, i > 0))
+        }).collect()
+    } else {
+        lines.iter().map(|l| (l.clone(), false)).collect()
     }
 }
 

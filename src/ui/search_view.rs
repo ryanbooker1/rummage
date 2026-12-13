@@ -11,6 +11,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::app::{App, MatchType, SearchMode, SearchTarget};
 use crate::ui::theme::{Theme, BG, BG1, BG4, FG, FG4, YELLOW, PURPLE, AQUA, ORANGE};
 use crate::ui::config_view;
+use crate::mouse::{self, Target};
+use crossterm::event::KeyCode;
 
 pub fn render(f: &mut Frame, app: &App) {
     let area = f.area();
@@ -93,7 +95,7 @@ pub fn render(f: &mut Frame, app: &App) {
         if app.return_to_popup {
             config_view::render_location_form(f, area, app);
             if app.ssh_plain_warn {
-                config_view::render_ssh_plain_warn(f, area);
+                config_view::render_ssh_plain_warn(f, area, app);
             }
         }
     }
@@ -178,6 +180,13 @@ fn render_logo(f: &mut Frame, area: Rect, app: &App) {
     }
     mid.push(Span::styled("│", Theme::primary()));
 
+    app.hit_spans(area.x, area.y + 1, area.right(), &mid, &[
+        (3, 4, mouse::key(KeyCode::Tab)),
+        (6, 7, mouse::ctrl('q')),
+        (9, 10, mouse::ctrl('n')),
+        (12, 13, Target::OpenFileBrowser),
+    ]);
+
     f.render_widget(
         Paragraph::new(Line::from(mid)).style(Style::default().bg(BG)),
         Rect::new(area.x, area.y + 1, area.width, 1),
@@ -247,14 +256,16 @@ fn render_status_bar(f: &mut Frame, area: Rect, app: &App) {
 
     let block = if show_live_rows {
         let expand_label = if app.status_bar_expanded { "[^V Collapse]" } else { "[^V Expand]" };
+        let title_spans = vec![
+            Span::styled(title, Theme::status_border()),
+            Span::styled("────", Theme::status_border()),
+            Span::styled(expand_label, Theme::status_border()),
+        ];
+        app.hit_spans(area.x + 1, area.y, area.right().saturating_sub(1), &title_spans, &[(2, 2, mouse::ctrl('v'))]);
         Block::default()
             .borders(Borders::ALL)
             .border_style(Theme::status_border())
-            .title(Line::from(vec![
-                Span::styled(title, Theme::status_border()),
-                Span::styled("────", Theme::status_border()),
-                Span::styled(expand_label, Theme::status_border()),
-            ]))
+            .title(Line::from(title_spans))
     } else {
         Block::default()
             .borders(Borders::ALL)
@@ -615,6 +626,7 @@ fn render_search_bar(f: &mut Frame, area: Rect, app: &App) {
 
     let inner = block.inner(area);
     f.render_widget(block, area);
+    app.hit(area, Target::SearchInput { x0: inner.x + 1 });
 
     let sep = Span::styled(" │ ", Style::default().fg(BG4));
     let chars: Vec<char> = app.query.chars().collect();
@@ -639,6 +651,7 @@ fn render_search_bar(f: &mut Frame, area: Rect, app: &App) {
             wildcard_indicator,
         ]
     };
+    let controls_at = search_spans.len();
     if app.controls_bar_visible {
         search_spans.extend([
             Span::styled("  ^Z ", Theme::primary()),
@@ -648,6 +661,11 @@ fn render_search_bar(f: &mut Frame, area: Rect, app: &App) {
             Span::styled("^A ", Theme::primary()),
             Span::styled("case sensitive: ", dim_style),
             Span::styled(if case_on { "ON" } else { "OFF" }, if case_on { Theme::on() } else { Theme::off() }),
+        ]);
+        let c = controls_at;
+        app.hit_spans(inner.x, inner.y, inner.right(), &search_spans, &[
+            (c, c + 2, mouse::ctrl('z')),
+            (c + 4, c + 6, mouse::ctrl('a')),
         ]);
     }
     f.render_widget(Paragraph::new(Line::from(search_spans)), inner);
@@ -979,6 +997,16 @@ fn render_results(f: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
 
+    {
+        let mut y = list_area.y;
+        for idx in scroll..end {
+            let h = if visible[idx].content_line.is_some() { 2 } else { 1 };
+            let h = if idx == scroll && scroll_partial { 1 } else { h };
+            app.hit(Rect::new(list_area.x, y, list_area.width, h), Target::ResultRow(idx));
+            y += h;
+        }
+    }
+
     let relative_selected = if app.selected >= scroll && app.selected < end {
         Some(app.selected - scroll)
     } else {
@@ -1078,6 +1106,12 @@ fn render_results_settings_header(f: &mut Frame, area: Rect, app: &App) {
         Span::styled("^L ", key_style),
         Span::styled("location: ", dim_style),
         Span::styled(loc_name, loc_val_s),
+    ]);
+    app.hit_spans(area.x, area.y, area.right(), &line.spans, &[
+        (0, 2, mouse::ctrl('s')),
+        (4, 6, mouse::ctrl('f')),
+        (8, 10, mouse::ctrl('t')),
+        (12, 14, mouse::ctrl('l')),
     ]);
     f.render_widget(Paragraph::new(line), area);
 }
@@ -1269,6 +1303,7 @@ fn render_progress(f: &mut Frame, area: Rect, app: &App) {
 
 
 fn render_master_password_modal(f: &mut Frame, area: Rect, app: &App) {
+    app.hit(area, Target::Absorb);
     let modal_width = 52u16.min(area.width.saturating_sub(4));
     let modal_height = 7u16;
     let x = (area.width.saturating_sub(modal_width)) / 2;
@@ -1330,6 +1365,9 @@ fn render_settings_popup(f: &mut Frame, area: Rect, app: &App) {
     let modal_area = Rect::new(x, y, modal_width, modal_height);
 
     f.render_widget(Clear, modal_area);
+    // Clicking outside the menu closes it.
+    app.hit(area, mouse::key(KeyCode::Esc));
+    app.hit(modal_area, Target::Absorb);
 
     let block = Block::default()
         .style(Style::default().bg(BG))
@@ -1373,6 +1411,8 @@ fn render_settings_popup(f: &mut Frame, area: Rect, app: &App) {
         tab_spans.push(Span::styled(label, style));
         tab_spans.push(Span::raw(" "));
     }
+    let tab_groups: Vec<_> = (0..tab_labels.len()).map(|i| (2 * i, 2 * i, Target::SettingsTab(i))).collect();
+    app.hit_spans(tab_area.x, tab_area.y, tab_area.right(), &tab_spans, &tab_groups);
     f.render_widget(Paragraph::new(Line::from(tab_spans)), tab_area);
     f.render_widget(
         Paragraph::new(Span::styled(
@@ -1437,6 +1477,12 @@ fn render_popup_settings(f: &mut Frame, area: Rect, app: &App) {
     } else {
         usize::MAX
     };
+
+    // Setting row index → layout chunk (headers and blank rows are not clickable).
+    const ROW_CHUNKS: [usize; 13] = [1, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18, 19];
+    for (row, &c) in ROW_CHUNKS.iter().enumerate() {
+        app.hit(chunks[c], Target::SettingsRow(row));
+    }
 
     // Section headers and blank rows
     f.render_widget(Paragraph::new(Span::styled("  Security", Theme::header())), chunks[0]);
@@ -1562,6 +1608,8 @@ fn render_location_picker_popup(f: &mut Frame, _area: Rect, app: &App) {
     let popup_area = Rect::new(px, py, popup_w, popup_h);
 
     f.render_widget(Clear, popup_area);
+    app.hit(screen, mouse::key(KeyCode::Esc));
+    app.hit(popup_area, Target::Absorb);
 
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1588,6 +1636,7 @@ fn render_location_picker_popup(f: &mut Frame, _area: Rect, app: &App) {
             ("   ", Style::default().fg(FG))
         };
         let cell_area = Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
+        app.hit(cell_area, Target::LocationPickerRow(idx));
         f.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(cursor, style),
@@ -1644,6 +1693,8 @@ fn render_settings_info_popup(f: &mut Frame, _area: Rect, app: &App) {
     let popup_area = Rect::new(px, py, popup_w, popup_h);
 
     f.render_widget(Clear, popup_area);
+    // "any key to close" — any click closes too.
+    app.hit(screen, mouse::key(KeyCode::Esc));
 
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1713,8 +1764,7 @@ fn render_popup_locations(f: &mut Frame, area: Rect, app: &App) {
     let msg_area  = Rect::new(area.x, area.y + area.height.saturating_sub(2), area.width, 1);
     let list_area = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(bottom_rows));
 
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
+    let hint_spans = vec![
             Span::styled(" a", Theme::primary()),
             Span::styled(" Add  ", Theme::dim()),
             Span::styled("e/Enter", Theme::primary()),
@@ -1727,9 +1777,15 @@ fn render_popup_locations(f: &mut Frame, area: Rect, app: &App) {
             Span::styled(" Clear index  ", Theme::dim()),
             Span::styled("Shift+↑↓", Theme::primary()),
             Span::styled(" Move", Theme::dim()),
-        ])),
-        hint_area,
-    );
+    ];
+    app.hit_spans(hint_area.x, hint_area.y, hint_area.right(), &hint_spans, &[
+        (0, 1, mouse::key(KeyCode::Char('a'))),
+        (2, 3, mouse::key(KeyCode::Enter)),
+        (4, 5, mouse::key(KeyCode::Char('d'))),
+        (6, 7, mouse::key(KeyCode::Char(' '))),
+        (8, 9, mouse::key(KeyCode::Char('c'))),
+    ]);
+    f.render_widget(Paragraph::new(Line::from(hint_spans)), hint_area);
 
     if has_msg {
         f.render_widget(
@@ -1814,12 +1870,23 @@ fn render_popup_locations(f: &mut Frame, area: Rect, app: &App) {
         }
     }).collect();
 
+    let heights: Vec<u16> = items.iter().map(|it| it.height() as u16).collect();
     let mut state = ListState::default();
     state.select(Some(app.settings_popup_selected));
     let list = List::new(items)
         .highlight_style(Style::default())
         .highlight_symbol("");
     f.render_stateful_widget(list, list_area, &mut state);
+
+    // Rows: click selects (double click edits); the [✓] box toggles enabled.
+    let mut y = list_area.y;
+    for (i, &h) in heights.iter().enumerate().skip(state.offset()) {
+        if y >= list_area.bottom() { break; }
+        let h = h.min(list_area.bottom() - y);
+        app.hit(Rect::new(list_area.x, y, list_area.width, h), Target::LocationRow(i));
+        app.hit(Rect::new(list_area.x + 2, y, 4.min(list_area.width.saturating_sub(2)), 1), Target::LocationToggle(i));
+        y += h;
+    }
 }
 
 fn render_popup_keys(f: &mut Frame, area: Rect) {

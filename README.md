@@ -4,6 +4,13 @@ A fast, fuzzy file finder with an interactive TUI and SSH support. Search local
 and remote filesystems simultaneously, open results directly in your editor, and
 browse the file tree — all from the terminal.
 
+> [!WARNING]
+> **This project was programmed entirely by AI.** The code was written by an AI
+> coding assistant, directed and tested by a human. It is provided as-is, with no
+> warranty of any kind. Review it yourself and **use it at your own risk**.
+
+![rummage search screen](docs/screenshot.png)
+
 ## Features
 
 - **Fuzzy and consecutive matching** — standard fuzzy search or ordered-letter mode
@@ -162,6 +169,28 @@ CLI flags use built-in defaults and do not read or modify your saved settings.
 | `^Q` | Quit |
 
 Full reference: `man rum` or press `Tab` → Keys in the TUI.
+
+## Mouse
+
+The mouse works on every screen:
+
+- **Click** a result, file, setting, tab, form field or button to select or toggle it.
+  Clicking a shortcut label (e.g. `^S search_mode`) does the same as pressing it.
+- **Double-click** a result or file to open it, a folder to enter it.
+- **Right-click** a search result (or a file in the browser) to copy its full path.
+- **Middle-click** a search result to open the file browser at it.
+- In the file browser, click the **left pane** to go up a level, double-click a
+  folder to go into it, or click the **right pane** to go into the highlighted folder.
+- **Drag** in the file preview to select text — it is copied to the clipboard
+  when you release. Selection stays inside the preview pane.
+- **Wheel** scrolls lists and the preview. Clicking outside a popup closes it.
+
+Copying uses `wl-copy`, `xclip` or `xsel` when available, otherwise the
+terminal's OSC 52 clipboard sequence (which also works over SSH).
+
+While the app has the mouse, hold `Shift` to use your terminal's own text
+selection. To turn mouse support off entirely, set `mouse_enabled = false`
+under `[settings]` in `~/.config/rummage/config.toml`.
 
 ## Configuration
 

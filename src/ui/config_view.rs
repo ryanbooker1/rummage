@@ -7,6 +7,8 @@ use ratatui::{
 };
 
 use crate::app::{App, InputField, Screen, StatusLevel};
+use crate::mouse::{self, Target};
+use crossterm::event::KeyCode;
 use crate::ui::theme::{Theme, BG, BG4, FG, FG4, AQUA, YELLOW, GREEN, RED};
 
 pub fn render(f: &mut Frame, app: &App) {
@@ -31,7 +33,7 @@ pub fn render(f: &mut Frame, app: &App) {
     if let Screen::AddLocation { .. } = &app.screen {
         render_location_form(f, area, app);
         if app.ssh_plain_warn {
-            render_ssh_plain_warn(f, area);
+            render_ssh_plain_warn(f, area, app);
         }
     }
 
@@ -200,6 +202,8 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
     let modal_area = Rect::new(x, y, modal_width, modal_height);
 
     f.render_widget(Clear, modal_area);
+    // Modal: block clicks to whatever is underneath (don't lose form input).
+    app.hit(area, Target::Absorb);
 
     let block = Block::default()
         .style(Style::default().bg(BG))
@@ -231,6 +235,7 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
     for (i, field) in fields_to_show.iter().enumerate() {
         let is_focused = i == app.form.focused_field;
         let chunk = chunks[i];
+        app.hit(chunk, Target::FormField(i));
 
         let label_style = if is_focused {
             Theme::primary()
@@ -379,7 +384,12 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
             },
         ),
     ]);
-    f.render_widget(Paragraph::new(btn_row).style(Style::default().bg(BG)), chunks[num_fields + 1]);
+    let btn_area = chunks[num_fields + 1];
+    app.hit_spans(btn_area.x, btn_area.y, btn_area.right(), &btn_row.spans, &[
+        (0, 0, Target::FormSave),
+        (2, 2, mouse::key(KeyCode::Esc)),
+    ]);
+    f.render_widget(Paragraph::new(btn_row).style(Style::default().bg(BG)), btn_area);
 
     // Footer
     let footer_area = chunks[num_fields + 2];
@@ -427,7 +437,8 @@ pub fn render_location_form(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-pub fn render_ssh_plain_warn(f: &mut Frame, area: Rect) {
+pub fn render_ssh_plain_warn(f: &mut Frame, area: Rect, app: &App) {
+    app.hit(area, Target::Absorb);
     use ratatui::style::Color;
     let modal_width = 52u16.min(area.width.saturating_sub(4));
     let modal_height = 7u16;
@@ -482,6 +493,11 @@ pub fn render_ssh_plain_warn(f: &mut Frame, area: Rect) {
         Span::styled("Esc", Theme::primary()),
         Span::styled(" Cancel", Style::default().fg(FG4).bg(BG)),
     ]);
+    app.hit_spans(chunks[3].x, chunks[3].y, chunks[3].right(), &controls.spans, &[
+        (0, 1, mouse::key(KeyCode::Char('y'))),
+        (2, 5, mouse::key(KeyCode::Char('n'))),
+        (6, 7, mouse::key(KeyCode::Esc)),
+    ]);
     f.render_widget(
         Paragraph::new(controls).style(Style::default().bg(BG)),
         chunks[3],
@@ -498,6 +514,7 @@ pub fn render_delete_confirm(f: &mut Frame, area: Rect, app: &App) {
     let modal_area = Rect::new(x, y, modal_width, modal_height);
 
     f.render_widget(Clear, modal_area);
+    app.hit(area, Target::Absorb);
 
     let block = Block::default()
         .style(Style::default().bg(BG))
@@ -573,5 +590,12 @@ pub fn render_delete_confirm(f: &mut Frame, area: Rect, app: &App) {
             Span::raw(" Cancel"),
         ])
     };
+    if !deleting {
+        let r = chunks[controls_row];
+        app.hit_spans(r.x, r.y, r.right(), &confirm_line.spans, &[
+            (0, 1, mouse::key(KeyCode::Enter)),
+            (2, 3, mouse::key(KeyCode::Esc)),
+        ]);
+    }
     f.render_widget(Paragraph::new(confirm_line), chunks[controls_row]);
 }

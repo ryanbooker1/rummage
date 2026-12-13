@@ -7,6 +7,8 @@ use ratatui::{
 };
 
 use crate::app::{App, ExcludeBrowser, ExcludeFocus};
+use crate::mouse::{self, Target};
+use crossterm::event::KeyCode;
 use crate::ui::theme::{Theme, BG, BG4, AQUA, FG, FG4, GREEN, RED, YELLOW};
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
@@ -25,6 +27,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let popup_area = Rect::new(x, y, popup_w, popup_h);
 
     f.render_widget(Clear, popup_area);
+    app.hit(area, Target::Absorb);
 
     let title = format!(
         " Exclude Paths — {} ",
@@ -49,7 +52,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let content_area = Rect::new(inner.x, inner.y, inner.width, content_h);
     let footer_area = Rect::new(inner.x, inner.y + content_h, inner.width, footer_h);
 
-    render_footer(f, footer_area, eb);
+    render_footer(f, footer_area, eb, app);
 
     // Split content area: left 35% / right 65%.
     let left_w = (content_area.width as usize * 35 / 100).max(10) as u16;
@@ -57,11 +60,13 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let left_area = Rect::new(content_area.x, content_area.y, left_w, content_area.height);
     let right_area = Rect::new(content_area.x + left_w, content_area.y, right_w, content_area.height);
 
-    render_excludes_pane(f, left_area, eb);
-    render_browse_pane(f, right_area, eb);
+    app.hit(left_area, Target::ExclLeftPane);
+    app.hit(right_area, Target::ExclRightPane);
+    render_excludes_pane(f, left_area, eb, app);
+    render_browse_pane(f, right_area, eb, app);
 }
 
-fn render_footer(f: &mut Frame, area: Rect, _eb: &ExcludeBrowser) {
+fn render_footer(f: &mut Frame, area: Rect, _eb: &ExcludeBrowser, app: &App) {
     let dim = Style::default().fg(FG4).bg(BG);
     let key = Style::default().fg(AQUA).bg(BG);
     let sep = Style::default().fg(BG4).bg(BG);
@@ -82,13 +87,21 @@ fn render_footer(f: &mut Frame, area: Rect, _eb: &ExcludeBrowser) {
         Span::styled("Esc", key), Span::styled(" Done", dim),
     ];
 
+    app.hit_spans(area.x, area.y, area.right(), &spans, &[
+        (3, 4, mouse::key(KeyCode::Enter)),
+        (6, 7, mouse::key(KeyCode::Left)),
+        (9, 10, mouse::key(KeyCode::Char(' '))),
+        (12, 13, mouse::key(KeyCode::Tab)),
+        (15, 16, mouse::key(KeyCode::Delete)),
+        (18, 19, mouse::key(KeyCode::Esc)),
+    ]);
     f.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(BG)),
         area,
     );
 }
 
-fn render_excludes_pane(f: &mut Frame, area: Rect, eb: &ExcludeBrowser) {
+fn render_excludes_pane(f: &mut Frame, area: Rect, eb: &ExcludeBrowser, app: &App) {
     let is_active = eb.focus == ExcludeFocus::Left;
     let border_style = if is_active { Theme::pane_active() } else { Theme::pane_inactive() };
     let title_style = if is_active {
@@ -134,6 +147,9 @@ fn render_excludes_pane(f: &mut Frame, area: Rect, eb: &ExcludeBrowser) {
     };
     let end = (scroll + pixel_h).min(total);
     let max_name = (inner.width as usize).saturating_sub(2).max(1);
+    for idx in scroll..end {
+        app.hit(Rect::new(inner.x, inner.y + (idx - scroll) as u16, inner.width, 1), Target::ExclLeftRow(idx));
+    }
 
     let items: Vec<ListItem> = eb.excluded[scroll..end]
         .iter()
@@ -164,7 +180,7 @@ fn render_excludes_pane(f: &mut Frame, area: Rect, eb: &ExcludeBrowser) {
     );
 }
 
-fn render_browse_pane(f: &mut Frame, area: Rect, eb: &ExcludeBrowser) {
+fn render_browse_pane(f: &mut Frame, area: Rect, eb: &ExcludeBrowser, app: &App) {
     let is_active = eb.focus == ExcludeFocus::Right;
     let border_style = if is_active { Theme::pane_active() } else { Theme::pane_inactive() };
     let title_style = if is_active {
@@ -236,6 +252,9 @@ fn render_browse_pane(f: &mut Frame, area: Rect, eb: &ExcludeBrowser) {
     };
     let end = (scroll + pixel_h).min(total);
     let max_name = (inner.width as usize).saturating_sub(4).max(1); // 2 prefix + potential [×]
+    for idx in scroll..end {
+        app.hit(Rect::new(inner.x, inner.y + (idx - scroll) as u16, inner.width, 1), Target::ExclRightRow(idx));
+    }
 
     let items: Vec<ListItem> = eb.entries[scroll..end]
         .iter()

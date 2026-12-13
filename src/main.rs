@@ -9,6 +9,7 @@ mod indexer;
 mod search;
 mod ssh_client;
 mod help;
+mod mouse;
 mod ui;
 
 use std::collections::HashMap;
@@ -136,6 +137,18 @@ async fn async_main(cli_args: cli::Cli) -> Result<()> {
     enable_raw_mode()?;
     let mut stdout = stdout();
     execute!(stdout, EnterAlternateScreen)?;
+    mouse::set_enabled(config.settings.mouse_enabled);
+    mouse::capture(&mut stdout);
+    // Restore the terminal if we panic, otherwise mouse reporting and raw mode
+    // are left on and the shell becomes unusable.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let mut out = io::stdout();
+        mouse::release(&mut out);
+        let _ = execute!(out, LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+        default_hook(info);
+    }));
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -143,6 +156,7 @@ async fn async_main(cli_args: cli::Cli) -> Result<()> {
 
     // Restore terminal
     disable_raw_mode()?;
+    mouse::release(terminal.backend_mut());
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
 
@@ -223,6 +237,25 @@ async fn run_app(
             config.index_counts = app.config.index_counts.clone();
             config.save().ok();
             app.config = config.clone();
+
+            // A query typed while the index was still loading searched an empty
+            // index. Re-run it now that the index is available.
+            let uses_index = !matches!(app.search_mode, SearchMode::Live)
+                && app.search_target != SearchTarget::Content;
+            if uses_index && app.query.len() >= 2 {
+                for tx in app.name_search_cancel_txs.values() {
+                    tx.try_send(()).ok();
+                }
+                app.name_search_rx = None;
+                app.name_search_cancel_txs.clear();
+                app.name_search_pending_sources = 0;
+                app.seen_result_keys.clear();
+                app.live_confirmed_keys.clear();
+                app.results.clear();
+                app.reset_search();
+                app.name_search_active = true;
+                name_search_timer = Some(Instant::now());
+            }
         }
 
         // Check for index channel messages — drain into Vec first to avoid borrow issues
@@ -546,7 +579,7 @@ async fn run_app(
                                 }
                             }
                             app::FbPaneTarget::Middle => {
-                                let sel = if let Some(ref focus) = fb.initial_focus.clone() {
+                                let sel = if let Some(ref focus) = fb.initial_focus.take() {
                                     entries.iter().position(|e| &e.name == focus).unwrap_or(0)
                                 } else {
                                     0
@@ -627,13 +660,38 @@ async fn run_app(
             }
         }
 
-        // Poll for keyboard events with 10ms timeout
-        if !event::poll(Duration::from_millis(10))? {
-            continue;
-        }
-
-        let evt = event::read()?;
-        let Event::Key(key) = evt else { continue };
+        // Keys queued by mouse clicks are replayed through the same handlers as real keys.
+        let key = if let Some(k) = app.mouse.pending_keys.pop_front() {
+            k
+        } else {
+            // Poll for input events with 10ms timeout
+            if !event::poll(Duration::from_millis(10))? {
+                continue;
+            }
+            match event::read()? {
+                Event::Key(k) => k,
+                Event::Mouse(m) => {
+                    mouse::handle(app, m);
+                    // Terminals send a burst of drag/wheel events. Handle every one that
+                    // is already waiting before redrawing, so the screen keeps up with the
+                    // pointer instead of drawing one frame per event and falling behind.
+                    // Stop early if a click queued keys, so they replay in order.
+                    let mut next_key = None;
+                    while next_key.is_none() && app.mouse.pending_keys.is_empty() && event::poll(Duration::ZERO)? {
+                        match event::read()? {
+                            Event::Mouse(m) => mouse::handle(app, m),
+                            Event::Key(k) => next_key = Some(k),
+                            _ => {}
+                        }
+                    }
+                    match next_key {
+                        Some(k) => k,
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            }
+        };
 
         // Global quit — works from any screen or popup
         if key.code == KeyCode::Char('q') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -747,12 +805,13 @@ async fn run_app(
                     KeyCode::Char('a') => Some(4),  // case sensitive
                     KeyCode::Char('t') => Some(3),  // search target
                     KeyCode::Char('s') => Some(5),  // search mode
-                    KeyCode::Char('x') => Some(7),  // result filter
+                    // Result filter has no row in the menu: keep the highlight where it is.
+                    KeyCode::Char('x') => Some(app.settings_popup_selected),
                     KeyCode::Char('v') => Some(6),  // status bar expand
-                    KeyCode::Char('r') => Some(12), // rebuild
-                    KeyCode::Char('l') => Some(9),  // location filter
-                    KeyCode::Char('h') => Some(10), // status bar visible
-                    KeyCode::Char('k') => Some(11), // controls bar visible
+                    KeyCode::Char('r') => Some(11), // rebuild
+                    KeyCode::Char('l') => Some(8),  // location filter
+                    KeyCode::Char('h') => Some(9),  // status bar visible
+                    KeyCode::Char('k') => Some(10), // controls bar visible
                     _ => None,
                 }
             } else {
@@ -1312,10 +1371,12 @@ async fn run_app(
                 if std::fs::write(&tmp_path, &content).is_ok() {
                     let editor = config.settings.editor.clone();
                     disable_raw_mode()?;
+                    mouse::release(terminal.backend_mut());
                     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
                     let _ = std::process::Command::new(&editor).arg(&tmp_path).status();
                     enable_raw_mode()?;
                     execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+                    mouse::capture(terminal.backend_mut());
                     terminal.clear()?;
                 }
             }
@@ -1683,7 +1744,10 @@ async fn run_app(
                                 // New middle = right pane if already loaded and correct path
                                 let new_mid = if !fb.right.loading && fb.right.path == new_path {
                                     let mut m = fb.right.clone();
-                                    m.selected = 0;
+                                    // A click on a file in the right pane asks for it to be selected.
+                                    m.selected = fb.initial_focus.take()
+                                        .and_then(|n| m.entries.iter().position(|e| e.name == n))
+                                        .unwrap_or(0);
                                     m.scroll = 0;
                                     m
                                 } else {
@@ -2392,6 +2456,7 @@ KeyCode::Char('s') if modifiers.contains(KeyModifiers::CONTROL) => {
                         location_entry_ids,
                         preview_wrap: false,
                         middle_wrap: false,
+                        preview_sel: None,
                     };
                     app.fb = Some(fb);
                     app.fb_rx = Some(rx);
@@ -2571,6 +2636,7 @@ KeyCode::Char('s') if modifiers.contains(KeyModifiers::CONTROL) => {
                         location_entry_ids,
                         preview_wrap: false,
                         middle_wrap: false,
+                        preview_sel: None,
                     };
                     app.fb = Some(fb);
                     app.fb_rx = Some(rx);
@@ -3909,6 +3975,7 @@ fn open_path_in_editor(
         open_ssh_file(app, terminal, status_clear_time, &loc, file_path)?;
     } else {
         disable_raw_mode()?;
+        mouse::release(terminal.backend_mut());
         execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
 
         let editor = app.config.settings.editor.clone();
@@ -3918,6 +3985,7 @@ fn open_path_in_editor(
 
         enable_raw_mode()?;
         execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+        mouse::capture(terminal.backend_mut());
         terminal.clear()?;
 
         match status {
@@ -3970,6 +4038,7 @@ fn open_location_root_browser(app: &mut App) {
         location_entry_ids,
         preview_wrap: false,
         middle_wrap: false,
+        preview_sel: None,
     });
     app.fb_rx = Some(rx);
     // Load the right pane for the initially selected entry.
@@ -4018,7 +4087,7 @@ fn enter_selected_location(app: &mut App) {
     app.fb = Some(app::FileBrowser {
         location_id: loc_id,
         is_ssh,
-        initial_focus: None,
+        initial_focus: app.fb.as_mut().and_then(|f| f.initial_focus.take()),
         left: left_pane,
         middle: app::FbPane::loading(middle_path.clone()),
         right: app::FbPane::empty(String::new()),
@@ -4033,6 +4102,7 @@ fn enter_selected_location(app: &mut App) {
         location_entry_ids,
         preview_wrap: false,
         middle_wrap: false,
+        preview_sel: None,
     });
     app.fb_rx = Some(rx);
 
@@ -4163,6 +4233,7 @@ fn open_ssh_file(
     };
 
     disable_raw_mode()?;
+    mouse::release(terminal.backend_mut());
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
 
     let status = if matches!(editor.as_str(), "nvim" | "vim" | "vi") {
@@ -4198,6 +4269,7 @@ fn open_ssh_file(
 
     enable_raw_mode()?;
     execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+    mouse::capture(terminal.backend_mut());
     terminal.clear()?;
 
     match status {

@@ -388,6 +388,8 @@ pub struct FileBrowser {
     pub preview_wrap: bool,
     /// When true, long filenames in the middle pane wrap to the next visual row.
     pub middle_wrap: bool,
+    /// Mouse text selection in the preview pane.
+    pub preview_sel: Option<crate::mouse::PreviewSel>,
 }
 
 // ── App struct ───────────────────────────────────────────────────────────────
@@ -510,6 +512,11 @@ pub struct App {
     /// This allows the viewport to advance by exactly 1 pixel row when a 2-row item is at
     /// the top, eliminating cursor-backward-retreat during 2-row→1-row transitions.
     pub result_scroll_partial: Cell<bool>,
+    /// Clickable regions registered during the last render (topmost last).
+    pub hits: std::cell::RefCell<Vec<(ratatui::layout::Rect, crate::mouse::Target)>>,
+    /// File preview geometry from the last render, for mapping mouse cells to text.
+    pub preview_geom: Cell<crate::mouse::PreviewGeom>,
+    pub mouse: crate::mouse::MouseState,
 }
 
 impl App {
@@ -616,6 +623,9 @@ impl App {
             ssh_plain_warn: false,
             last_render_pixel_h: Cell::new(0),
             result_scroll_partial: Cell::new(false),
+            hits: Default::default(),
+            preview_geom: Default::default(),
+            mouse: Default::default(),
         }
     }
 

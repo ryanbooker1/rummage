@@ -11,6 +11,8 @@ use ratatui::{
 };
 
 use crate::app::{App, SshStatInfo};
+use crate::mouse::{self, Target};
+use crossterm::event::KeyCode;
 use crate::ui::theme::{Theme, BG};
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
@@ -21,6 +23,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let modal_area = Rect::new(x, y, modal_width, modal_height);
 
     f.render_widget(Clear, modal_area);
+    // Clicking outside closes the popup.
+    app.hit(area, mouse::key(KeyCode::Esc));
+    app.hit(modal_area, Target::Absorb);
 
     let visible = app.visible_results();
     let result: &crate::app::SearchResult = match &app.fb_info_result {
@@ -79,6 +84,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         tab_spans.push(Span::styled(label, style));
         tab_spans.push(Span::raw(" "));
     }
+    let groups: Vec<_> = (0..tab_labels.len()).map(|i| (2 * i, 2 * i, Target::InfoTab(i))).collect();
+    app.hit_spans(tab_area.x, tab_area.y, tab_area.right(), &tab_spans, &groups);
     f.render_widget(Paragraph::new(Line::from(tab_spans)), tab_area);
     f.render_widget(
         Paragraph::new(Span::styled("─".repeat(inner.width as usize), Theme::dim())),

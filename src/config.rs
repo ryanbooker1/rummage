@@ -66,6 +66,10 @@ pub struct Settings {
     /// 0 = off, 1 = errors/warnings, 2 = info (search lifecycle), 3 = debug (channel stats etc.)
     #[serde(default)]
     pub debug_level: u8,
+    /// Mouse support (click, scroll, select). Turn off to get the terminal's own
+    /// text selection back.
+    #[serde(default = "default_true")]
+    pub mouse_enabled: bool,
 }
 
 impl Default for Settings {
@@ -82,6 +86,7 @@ impl Default for Settings {
             status_bar_visible: true,
             controls_bar_visible: true,
             debug_level: 0,
+            mouse_enabled: true,
         }
     }
 }
